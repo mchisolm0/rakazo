@@ -96,7 +96,11 @@ it("signs in to a listed server in the app, then gives it to the bot", async () 
   await render(listed);
   expect(container.textContent).toContain("Plan work and write notes");
   await act(async () => button("Authorize")!.click());
-  expect(signIn).toHaveBeenCalledWith(expect.any(Function), "server-1");
+  expect(signIn).toHaveBeenCalledWith(expect.any(Function), "server-1", {
+    botId: "bot-1",
+    threadId: "thread-1",
+    messageId: "message-1",
+  });
   expect(rpc).toHaveBeenCalledWith(
     "mcp/assignments/approve",
     { botId: "bot-1", serverId: "server-1", threadId: "thread-1", messageId: "message-1" },

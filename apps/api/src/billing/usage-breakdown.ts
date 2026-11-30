@@ -44,7 +44,9 @@ export function withApiCost<
       : null;
   return {
     ...group,
-    apiCostUsd: listed === null ? group.costUsd : (group.costUsd ?? 0) + listed.usd,
+    // With nothing to estimate, the cost stays as the calls reported it, null included.
+    apiCostUsd:
+      listed === null || !unpriced?.calls ? group.costUsd : (group.costUsd ?? 0) + listed.usd,
     apiCostEstimated: (listed?.usd ?? 0) > 0,
     incomplete: listed?.complete ? group.incomplete : [...group.incomplete, "apiCostUsd" as const],
   };

@@ -1,7 +1,6 @@
 import { plural } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { Bot, LoginFieldInput, ThreadMessage, TopicSummary } from "@rakazo/contracts";
-import { bestEffort } from "@rakazo/logging/best-effort";
 import {
   activeThreadRuns,
   answerableAskMessageIds,
@@ -15,6 +14,7 @@ import {
   projectMessageReactions,
   separateAskAnswers,
 } from "@rakazo/core";
+import { bestEffort } from "@rakazo/logging/best-effort";
 import { Button, cn, SectionHeading, Textarea } from "@rakazo/ui-web";
 import { ArrowUp, Square, X } from "lucide-react";
 import type { ComponentProps, CSSProperties, KeyboardEvent, ReactNode } from "react";

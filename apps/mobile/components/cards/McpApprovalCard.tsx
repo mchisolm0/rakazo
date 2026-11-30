@@ -58,7 +58,14 @@ export function McpApprovalCard({
         return "dismissed" as const;
       }
       // A closed sign-in leaves the card as it was, so it can be tried again.
-      if (action === "authorize" && (await signInToMcpServer(send, block.serverId)) === "cancelled")
+      if (
+        action === "authorize" &&
+        (await signInToMcpServer(
+          send,
+          block.serverId,
+          threadId && messageId ? { botId, threadId, messageId } : undefined,
+        )) === "cancelled"
+      )
         return "pending" as const;
       await send("mcp/assignments/approve", input);
       return "connected" as const;
