@@ -2,19 +2,26 @@ import type { JobPublisher } from "@rakazo/adapter-kit";
 import type { ConnectorRegistry } from "@rakazo/adapters";
 import { wakeRun } from "@rakazo/adapters";
 import type { Actor, ConnectionCatalogItem, MessageBlock } from "@rakazo/contracts";
-import { appConnectCard, connectedAppBlock, matchAppCatalog } from "@rakazo/core";
+import {
+  APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX,
+  appConnectCard,
+  connectedAppBlock,
+  matchAppCatalog,
+} from "@rakazo/core";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   appendEventInTransaction,
   changeMessageBlocks,
   createThreadMessageInTransaction,
   IsolationError,
+  organizationItemIn,
   storedMessageBlocks,
   THREAD_LOCK_TRANSACTION_OPTIONS,
 } from "@rakazo/db";
+import { bestEffort } from "@rakazo/logging";
 import { requireBotThread } from "../bots/bot-thread.js";
 import { appConnectedPrompt } from "../bots/hidden-turns.prompt.js";
-import { queueConnectedRun } from "../integrations/connected-run.js";
+import { queueConnectionFollowUp } from "../integrations/connection-follow-up.js";
 import { resolveThreadTarget } from "../threads/thread-target.js";
 
 /**
@@ -311,19 +318,21 @@ export async function chooseFocus(
 }
 
 export async function markAppConnected(
-  deps: OnboardingDeps,
+  deps: OnboardingDeps & { jobs: Pick<JobPublisher, "enqueue"> },
   actor: Actor,
   botId: string,
   provider: string,
   connectorId = deps.connectors.defaultConnectorId,
   threadId?: string,
   messageId?: string,
+  organizationConnectionId?: string,
   /** The server connected the row itself, so the provider is not asked again: a second call
    * that failed would leave the card waiting with nothing left to retry it. */
   confirmed = false,
 ): Promise<void> {
   const { bot, thread: ownThread } = await requireBotThread(deps, actor, botId);
   let thread = ownThread;
+  let chatBotIds = [bot.id];
   if (threadId && threadId !== ownThread.id) {
     const candidate = await deps.prisma.thread.findFirst({
       where: { id: threadId, spaceId: actor.spaceId },
@@ -337,89 +346,162 @@ export async function markAppConnected(
     // Topics open only in a bot's own chat.
     if (candidate.parentMessage) {
       if (candidate.parentMessage.thread.id !== ownThread.id) throw new IsolationError();
+      thread = { ...ownThread, id: candidate.id };
     } else {
       if (!candidate.groupId) throw new IsolationError();
       const target = await resolveThreadTarget(deps.prisma, actor, { groupId: candidate.groupId });
       if (target.kind !== "group" || !target.memberBotIds.includes(botId))
         throw new IsolationError();
+      thread = { ...ownThread, id: target.threadId };
+      chatBotIds = target.memberBotIds;
     }
-    thread = { ...ownThread, id: candidate.id };
   }
-  const slug = confirmed
-    ? provider
-    : await connectedSlug(deps, actor, botId, provider, connectorId);
-  if (!slug) return;
-  const target = { spaceId: actor.spaceId, botId: bot.id, threadId: thread.id };
-  const { events, runId } = await deps.prisma.$transaction(async (tx) => {
+  const entry = confirmed
+    ? undefined
+    : await connectedEntry(deps, actor, botId, provider, connectorId);
+  const shared = organizationConnectionId
+    ? await deps.prisma.connection.findFirst({
+        where: {
+          ...organizationItemIn(actor),
+          id: organizationConnectionId,
+          connectorId,
+          provider: { equals: entry?.slug ?? provider, mode: "insensitive" },
+          status: "connected",
+        },
+        select: { id: true },
+      })
+    : null;
+  if (organizationConnectionId ? !shared : !confirmed && !entry?.connected) return;
+  const committed = await deps.prisma.$transaction(async (tx) => {
     // Two authorizations may finish together on an onboarding message with multiple cards.
     await tx.$executeRaw`SELECT id FROM threads WHERE id = ${thread.id} FOR UPDATE`;
     // Onboarding cards sit at the start of the chat and inline cards near the end;
     // bound both reads so a long chat is never scanned in full.
-    const select = { id: true, blocks: true, runId: true, botId: true } as const;
+    const select = { id: true, seq: true, blocks: true, botId: true, runId: true } as const;
     const first = await tx.message.findMany({
       where: { threadId: thread.id },
       select,
-      orderBy: { createdAt: "asc" },
+      orderBy: { seq: "asc" },
       take: 100,
     });
     const latest = await tx.message.findMany({
       where: { threadId: thread.id },
       select,
-      orderBy: { createdAt: "desc" },
+      orderBy: { seq: "desc" },
       take: 200,
     });
     const own = messageId
       ? await tx.message.findMany({ where: { id: messageId, threadId: thread.id }, select })
       : [];
-    const messages = [...new Map([...first, ...latest, ...own].map((m) => [m.id, m])).values()];
-    const events = [];
-    // The card connected from, when a run posted it, is the bot waiting on this connection;
-    // onboarding's own cards and other copies of the card are not.
-    let waitingFor: string | undefined;
-    for (const message of messages) {
+    const messages = [
+      ...new Map([...own, ...latest, ...first].map((m) => [m.id, m])).values(),
+    ].sort((a, b) => b.seq - a.seq);
+    const chatBots = new Set(chatBotIds);
+    const runIds = messages.flatMap((message) =>
+      message.botId && chatBots.has(message.botId) && message.runId ? [message.runId] : [],
+    );
+    const ownedRuns = runIds.length
+      ? await tx.run.findMany({
+          where: {
+            id: { in: runIds },
+            spaceId: actor.spaceId,
+            userId: actor.userId,
+            botId: { in: chatBotIds },
+            bot: { archivedAt: null },
+            threadId: thread.id,
+          },
+          select: {
+            id: true,
+            botId: true,
+            status: true,
+            trigger: true,
+            sourceMessage: { select: { id: true, role: true, authorUserId: true, threadId: true } },
+          },
+        })
+      : [];
+    const runs = new Map(ownedRuns.map((run) => [run.id, run]));
+    const changes = messages.flatMap((message) => {
+      const requestingBotId = message.botId ?? bot.id;
+      if (!chatBots.has(requestingBotId)) return [];
+      const origin = message.runId ? runs.get(message.runId) : undefined;
+      if (message.runId && origin?.botId !== requestingBotId) return [];
       let name: string | undefined;
       const next = changeMessageBlocks(message, (block) => {
+        if (block.kind === "app_connect" && block.organizationConnectionId !== shared?.id)
+          return block;
         const changed = connectedAppBlock(
           block,
           connectorId,
-          slug,
+          entry?.slug ?? provider,
           deps.connectors.defaultConnectorId,
         );
         if (changed !== block && block.kind === "app_connect") name = block.name;
         return changed;
       });
-      if (!next) continue;
-      if (message.id === messageId && message.runId && message.botId === bot.id) waitingFor = name;
+      return next ? [{ message, requestingBotId, origin, next, name }] : [];
+    });
+    const confirmedRequest = changes.some(
+      ({ message, requestingBotId, origin }) =>
+        message.id === messageId && requestingBotId === bot.id && origin,
+    );
+    const seenRequests = new Set<string>();
+    const followUps: string[] = [];
+    const events = [];
+    for (const { message, requestingBotId, origin, next, name } of changes) {
+      if (requestingBotId !== bot.id && !confirmedRequest) continue;
+      const newest = !seenRequests.has(requestingBotId);
+      if (origin) seenRequests.add(requestingBotId);
+      if (
+        confirmedRequest &&
+        newest &&
+        origin &&
+        (origin.trigger === "user" || origin.trigger === "follow_up") &&
+        origin.status !== "cancelled" &&
+        origin.status !== "failed"
+      ) {
+        const source = origin.sourceMessage;
+        const sourceMessageId =
+          source?.role === "user" &&
+          source.authorUserId === actor.userId &&
+          source.threadId === thread.id
+            ? source.id
+            : undefined;
+        const followUp = await queueConnectionFollowUp(tx, actor, {
+          botId: requestingBotId,
+          threadId: thread.id,
+          prompt: appConnectedPrompt(entry?.name ?? name ?? provider),
+          trigger: "follow_up",
+          clientNonce: `${APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX}${message.id}`,
+          sourceMessageId,
+        });
+        followUps.push(followUp);
+      }
       await tx.message.update({ where: { id: message.id }, data: { blocks: next.stored } });
       events.push(
         await appendEventInTransaction(tx, {
-          ...target,
+          spaceId: actor.spaceId,
+          threadId: thread.id,
+          botId: requestingBotId,
           type: "thread.message.updated",
           payload: { messageId: message.id, role: "bot", blocks: next.blocks },
         }),
       );
     }
-    const runId = waitingFor
-      ? await queueConnectedRun(tx, actor, {
-          botId: bot.id,
-          threadId: thread.id,
-          prompt: appConnectedPrompt(waitingFor),
-        })
-      : null;
-    return { events, runId };
+    return { events, followUps };
   }, THREAD_LOCK_TRANSACTION_OPTIONS);
-  for (const event of events) await deps.events.notify(thread.id, event.seq);
-  if (runId) await wakeRun(deps.jobs, runId);
+  for (const event of committed.events)
+    await bestEffort("notify connected app card", deps.events.notify(thread.id, event.seq));
+  for (const runId of committed.followUps) await wakeRun(deps.jobs, runId);
 }
 
-/** The app's slug when its provider reports it connected; a client's claim alone is not trusted. */
-async function connectedSlug(
+/** The app's catalog entry from its provider; a client's claim that it connected is not trusted. */
+async function connectedEntry(
   deps: OnboardingDeps,
   actor: Actor,
   botId: string,
   provider: string,
   connectorId: string,
-): Promise<string | undefined> {
+) {
   const providerAdapter = deps.connectors.managed(connectorId);
   if (!providerAdapter) return undefined;
   const catalog = await providerAdapter.catalog(
@@ -433,11 +515,10 @@ async function connectedSlug(
     },
     provider,
   );
-  const entry = matchAppCatalog(
+  return matchAppCatalog(
     catalog.filter((item) => item.connectorId === connectorId),
     provider,
   );
-  return entry?.connected ? entry.slug : undefined;
 }
 
 function capitalize(value: string): string {

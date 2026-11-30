@@ -5,6 +5,7 @@ import type { McpServer } from "@rakazo/db";
 import {
   availableInSpace,
   isUniqueViolation,
+  organizationServerAt,
   storedMessageBlocks,
   THREAD_LOCK_TRANSACTION_OPTIONS,
 } from "@rakazo/db";
@@ -319,6 +320,9 @@ async function registerMcpServer(
       error: "Secret storage is not available in this deployment.",
     };
   }
+  const shared = await organizationServerAt(deps.prisma, run, parsed.endpoint);
+  if (shared)
+    return { error: `Your organization already added this MCP server as "${shared.name}".` };
   const credentialBlob = buildMcpCredentialBlob(parsed);
   let storedCredential: { id: string; ciphertext: string } | null = null;
   if (credentialBlob) {

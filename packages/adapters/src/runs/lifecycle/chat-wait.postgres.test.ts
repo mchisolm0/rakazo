@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BackgroundJob } from "@rakazo/adapter-kit";
-import { CONNECTED_RUN_NONCE_PREFIX } from "@rakazo/core";
+import { APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
   asSystem,
@@ -170,8 +170,7 @@ describePostgres("queued turns share a chat one at a time (PostgreSQL)", () => {
     }
   });
 
-  // "user" here is carrying on after a connect, which its nonce marks.
-  it.each(["routine", "bot_message", "user"])(
+  it.each(["routine", "bot_message", "follow_up"])(
     "waits for the chat's working run, then starts a %s run when that run lets go",
     async (trigger) => {
       const working = await createRun({
@@ -182,9 +181,8 @@ describePostgres("queued turns share a chat one at a time (PostgreSQL)", () => {
       const waiting = await createRun({
         trigger,
         status: "queued",
-        ...(trigger === "user"
-          ? { clientNonce: `${CONNECTED_RUN_NONCE_PREFIX}${randomUUID()}` }
-          : {}),
+        clientNonce:
+          trigger === "follow_up" ? `${APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX}card` : undefined,
       });
 
       expect(await claimRun(deps, waiting, "worker-2")).toBeUndefined();
@@ -209,6 +207,33 @@ describePostgres("queued turns share a chat one at a time (PostgreSQL)", () => {
     },
   );
 
+  it("wakes a due app follow-up when the chat frees before its wait is recorded", async () => {
+    const working = await createRun({
+      trigger: "user",
+      status: "running",
+      startedAt: new Date(),
+    });
+    const waiting = await createRun({
+      trigger: "follow_up",
+      status: "queued",
+      clientNonce: `${APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX}due-card`,
+    });
+    await system.run.update({
+      where: { id: waiting.id },
+      data: { wakeAt: new Date(Date.now() - 1_000) },
+    });
+    expect(await claimRun(deps, waiting, "worker-2")).toBeUndefined();
+
+    await system.run.update({ where: { id: working.id }, data: { status: "completed" } });
+    await startRunsWaitingOnChat(deps, working);
+    await holdRunForChat(deps, waiting);
+
+    expect(jobs.map((job) => [job.payload, job.availableAt])).toEqual([
+      [expect.objectContaining({ runId: waiting.id }), undefined],
+    ]);
+    expect(await claimRun(deps, waiting, "worker-2")).toBeDefined();
+  });
+
   it("starts replies from other bots that arrived during a run one at a time, in arrival order", async () => {
     const working = await createRun({
       trigger: "user",
@@ -232,29 +257,6 @@ describePostgres("queued turns share a chat one at a time (PostgreSQL)", () => {
     expect(await claimRun(deps, second!, "worker-2")).toBeUndefined();
     expect(await claimRun(deps, first!, "worker-2")).toBeDefined();
     expect(await claimRun(deps, third!, "worker-2")).toBeUndefined();
-  });
-
-  it("holds carrying on after a connect until the chat is free, and no other user turn", async () => {
-    const working = await createRun({
-      trigger: "user",
-      status: "running",
-      startedAt: new Date(),
-    });
-    const carryOn = await createRun({
-      trigger: "user",
-      status: "queued",
-      clientNonce: `${CONNECTED_RUN_NONCE_PREFIX}${randomUUID()}`,
-    });
-    // Any other queued user turn is claimed as before, busy chat or not.
-    const other = await createRun({ trigger: "user", status: "queued" });
-
-    expect(await claimRun(deps, carryOn, "worker-2")).toBeUndefined();
-    expect(await claimRun(deps, other, "worker-3")).toBeDefined();
-    await system.run.updateMany({
-      where: { id: { in: [working.id, other.id] } },
-      data: { status: "completed" },
-    });
-    expect(await claimRun(deps, carryOn, "worker-2")).toBeDefined();
   });
 
   it("keeps another bot's message waiting for a turn of its own instead of handing it over", async () => {

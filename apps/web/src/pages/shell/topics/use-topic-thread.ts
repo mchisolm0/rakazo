@@ -6,6 +6,7 @@ import {
   runThreadSubscription,
 } from "@rakazo/core";
 import { fetchFresh } from "@rakazo/core/query";
+import { bestEffort } from "@rakazo/logging/best-effort";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef } from "react";
 import type { SpaceQueries } from "../../../lib/query/query";
@@ -37,10 +38,12 @@ export function useTopicThread({
   markRead.current = () => {
     if (document.visibilityState !== "visible" || !document.hasFocus()) return;
     // The RPC client reports a failed request; the next open or focus marks it read again.
-    void rpc.threads
-      .markRead(target)
-      .then(() => queryClient.invalidateQueries({ queryKey: topicsKey }))
-      .catch(() => undefined);
+    void bestEffort(
+      "mark a thread read",
+      rpc.threads
+        .markRead(target)
+        .then(() => queryClient.invalidateQueries({ queryKey: topicsKey })),
+    );
   };
   useEventListener(window, "focus", () => markRead.current());
 
@@ -73,7 +76,7 @@ export function useTopicThread({
         // waiting_input: an ask card's answerable state comes with the snapshot.
         if (isRunTerminalEvent(event) || event.type === "run.waiting_input") {
           // A failed read is reported by the RPC client; the next event reads again.
-          void coalesced.invalidate().catch(() => undefined);
+          void bestEffort("refresh a thread after its run", coalesced.invalidate());
         }
       },
     });

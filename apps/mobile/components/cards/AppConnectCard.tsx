@@ -2,7 +2,12 @@ import { ph } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import type { MessageBlock } from "@rakazo/contracts";
 import { MOBILE_APP_CONNECT_CALLBACK_URL } from "@rakazo/contracts";
-import { appConnectLabel, waitForConnection } from "@rakazo/core";
+import {
+  appConnectedInput,
+  appConnectRequest,
+  appConnectState,
+  waitForConnection,
+} from "@rakazo/core";
 import { fontWeight, typeScale } from "@rakazo/ui-tokens";
 import { useEffect, useRef, useState } from "react";
 import type { ViewProps } from "react-native";
@@ -12,7 +17,8 @@ import { errorText } from "../../lib/api/user-error";
 import { appConnectPresentation } from "../../lib/cards/app-connect";
 import { finishReturnedAppConnection } from "../../lib/integrations/app-connect-return";
 import { native, useMobileTokens } from "../../lib/native/native";
-import { refreshRpcQueries } from "../../lib/query/query";
+import { refreshRpcQueries, rpcQuery } from "../../lib/query/query";
+import { useScreenQuery } from "../../lib/query/screen-query";
 import { useThreadReadOnly } from "../../lib/thread/thread-read-only";
 import { ConnectorIcon } from "../integrations/connector-icon";
 import { NativeActionButton } from "../native/native-action-button";
@@ -42,30 +48,28 @@ export function AppConnectCard({
   const [localStatus, setLocalStatus] = useState<"pending" | "connected">(block.status);
   const [error, setError] = useState<string | null>(null);
   const connectionAttempt = useRef<AbortController | null>(null);
-  const status = block.status === "connected" ? "connected" : localStatus;
+  const connections = useScreenQuery(rpcQuery("connections/list"), {
+    enabled: Boolean(block.organizationConnectionId),
+  }).data;
+  const { canAuthorize, status } = appConnectState(block, connections, localStatus);
   const view = appConnectPresentation({ ...block, status }, busy);
 
   useEffect(() => () => connectionAttempt.current?.abort(), []);
 
   async function authorize() {
-    if (readOnly || !threadId) return;
+    if (readOnly || !threadId || !canAuthorize) return;
     connectionAttempt.current?.abort();
     const controller = new AbortController();
     connectionAttempt.current = controller;
     setBusy(true);
     setError(null);
     try {
-      const started = await rpc(
-        "connections/begin",
-        {
-          connectorId: block.connectorId,
-          provider: block.provider,
-          displayName: appConnectLabel(block),
-          origin: { botId, threadId, ...(messageId ? { messageId } : {}) },
-          client: "mobile",
-        },
-        { signal: controller.signal },
+      const request = appConnectRequest(
+        block,
+        { botId, threadId, ...(messageId ? { messageId } : {}) },
+        "mobile",
       );
+      const started = await rpc(request.procedure, request.input, { signal: controller.signal });
       if (controller.signal.aborted) return;
       let returned = true;
       if (started.authorizationUrl) {
@@ -86,7 +90,7 @@ export function AppConnectCard({
         }
         returned = session.type === "success";
       }
-      // Finishing the connection on the server also updates this card in the thread.
+      // Finishing a personal connection on the server also updates this card in the thread.
       const result = await waitForConnection(
         started.connectionId,
         (input) => rpc("connections/complete", input, { signal: controller.signal }),
@@ -96,6 +100,13 @@ export function AppConnectCard({
         // The sidebar shows connected apps; it reads them again now rather than on its next visit,
         // keeping what it shows until the new answer arrives.
         void refreshRpcQueries("connections/list");
+        if (block.organizationConnectionId) {
+          await rpc(
+            "onboarding/appConnected",
+            appConnectedInput(botId, threadId, block, messageId),
+          );
+          if (controller.signal.aborted) return;
+        }
         setLocalStatus("connected");
       }
     } catch (reason) {
@@ -133,13 +144,15 @@ export function AppConnectCard({
             {view.title}
           </Text>
           <Text style={{ color: tokens.mutedForeground, ...typeScale.secondary }} numberOfLines={1}>
-            {view.description}
+            {block.organizationConnectionId ? t`Organization` : view.description}
           </Text>
         </View>
-        {view.showAuthorize && !readOnly && threadId ? (
+        {view.showAuthorize && !readOnly && threadId && canAuthorize ? (
           <NativeActionButton
-            label={view.actionLabel}
-            accessibilityLabel={t`Connect ${ph({ name: block.name })}`}
+            label={block.organizationConnectionId && !busy ? t`Reconnect` : view.actionLabel}
+            accessibilityLabel={
+              block.organizationConnectionId ? t`Reconnect` : t`Connect ${ph({ name: block.name })}`
+            }
             fill={false}
             busy={busy}
             style={{ alignSelf: "center" }}
@@ -151,6 +164,10 @@ export function AppConnectCard({
           >
             {view.actionLabel}
           </Text>
+        ) : block.organizationConnectionId && !canAuthorize ? (
+          <Text
+            style={{ color: tokens.mutedForeground, ...typeScale.secondary }}
+          >{t`Needs sign-in`}</Text>
         ) : null}
       </View>
       {error ? (

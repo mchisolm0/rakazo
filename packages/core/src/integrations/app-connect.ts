@@ -1,4 +1,11 @@
-import type { ConnectionCatalogItem, MessageBlock } from "@rakazo/contracts";
+import type {
+  AppConnectClient,
+  AppConnectOrigin,
+  Connection,
+  ConnectionCatalogItem,
+  MessageBlock,
+} from "@rakazo/contracts";
+import { sliceWellFormed } from "../primitives/utf8.js";
 import { connectionLabelFrom } from "./connection-catalog.js";
 import { featuredConnectorProvidersMatch } from "./featured-connectors.js";
 
@@ -33,11 +40,16 @@ export function matchConnectedAppCatalog(catalog: ConnectionCatalogItem[], app: 
 }
 
 export function appConnectCard(entry: ConnectionCatalogItem): AppConnectBlock {
+  const curatedDescription = Object.entries(APP_DESCRIPTIONS).find(
+    ([slug]) =>
+      entry.slug.toLowerCase() === slug || featuredConnectorProvidersMatch(entry.slug, slug),
+  )?.[1];
+  const catalogDescription = entry.description?.replace(/\s+/g, " ").trim() ?? "";
   const description =
-    Object.entries(APP_DESCRIPTIONS).find(
-      ([slug]) =>
-        entry.slug.toLowerCase() === slug || featuredConnectorProvidersMatch(entry.slug, slug),
-    )?.[1] ?? "";
+    curatedDescription ??
+    (catalogDescription.length > 200
+      ? `${sliceWellFormed(catalogDescription, 199).trimEnd()}…`
+      : catalogDescription);
   return {
     kind: "app_connect",
     connectorId: entry.connectorId,
@@ -77,7 +89,65 @@ export function connectedAppBlock(
     : block;
 }
 
+/** Shared completion input for inline cards on every client. */
+export function appConnectedInput(
+  botId: string,
+  threadId: string,
+  block: AppConnectBlock,
+  messageId?: string,
+) {
+  return {
+    botId,
+    threadId,
+    ...(messageId ? { messageId } : {}),
+    ...(block.organizationConnectionId
+      ? { organizationConnectionId: block.organizationConnectionId }
+      : {}),
+    connectorId: block.connectorId,
+    provider: block.provider,
+  };
+}
+
 /** What an app card sends as the new connection's name: its catalog name, kept to a valid label. */
 export function appConnectLabel(block: AppConnectBlock) {
   return connectionLabelFrom(block.name, block.provider);
+}
+
+export function appConnectState(
+  block: AppConnectBlock,
+  connections: Connection[] | undefined,
+  localStatus: AppConnectBlock["status"],
+) {
+  const shared = connections?.find((row) => row.id === block.organizationConnectionId);
+  return {
+    canAuthorize: !block.organizationConnectionId || shared?.manageable === true,
+    status:
+      block.status === "connected" || shared?.status === "connected" ? "connected" : localStatus,
+  } as const;
+}
+
+/**
+ * The call that starts a card's sign-in. A personal one names the card, so the server updates it
+ * however the sign-in comes back; an organization reconnect leaves that to the client.
+ */
+export function appConnectRequest(
+  block: AppConnectBlock,
+  origin: AppConnectOrigin,
+  client?: AppConnectClient,
+) {
+  return block.organizationConnectionId
+    ? {
+        procedure: "connections/reconnectOrganization" as const,
+        input: { connectionId: block.organizationConnectionId },
+      }
+    : {
+        procedure: "connections/begin" as const,
+        input: {
+          connectorId: block.connectorId,
+          provider: block.provider,
+          displayName: appConnectLabel(block),
+          origin,
+          ...(client ? { client } : {}),
+        },
+      };
 }

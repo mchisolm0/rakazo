@@ -17,7 +17,8 @@ vi.mock("../../lib/api/api", () => ({ rpc }));
 vi.mock("../../lib/api/api-server", () => ({ apiBaseLoaded: async () => {} }));
 vi.mock("expo-web-browser", () => ({ openAuthSessionAsync: browser }));
 vi.mock("../../lib/native/native", () => ({ native: {}, useMobileTokens: () => ({}) }));
-vi.mock("../../lib/query/query", () => ({ refreshRpcQueries: vi.fn() }));
+vi.mock("../../lib/query/query", () => ({ refreshRpcQueries: vi.fn(), rpcQuery: vi.fn() }));
+vi.mock("../../lib/query/screen-query", () => ({ useScreenQuery: () => ({ data: undefined }) }));
 vi.mock("../../lib/thread/thread-read-only", () => ({ useThreadReadOnly: () => false }));
 vi.mock("../integrations/connector-icon", () => ({ ConnectorIcon: () => null }));
 vi.mock("react-native", () => ({

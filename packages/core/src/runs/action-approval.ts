@@ -1,4 +1,9 @@
-import type { ActionApprovalRule as StoredActionApprovalRule } from "@rakazo/contracts";
+import type {
+  EffectiveApprovalTarget,
+  RpcInput,
+  RpcOutput,
+  ActionApprovalRule as StoredActionApprovalRule,
+} from "@rakazo/contracts";
 import { BUILTIN_TOOL_NAMES } from "@rakazo/contracts";
 
 export { isSecretAskBlock } from "../asks/ask-kind.js";
@@ -65,7 +70,6 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
   "schedule_list",
   "scratchpad_list",
   "search_history",
-  "service_search",
   "skill_read",
   "task_catalog",
   "web_fetch",
@@ -232,6 +236,15 @@ export function toolRequiresExplicitApproval(toolName: string): boolean {
   return EXPLICIT_APPROVAL_BUILTIN_TOOLS.has(toolName);
 }
 
+const MCP_CONTINUATION_RULE_NAME =
+  /^(?:resume|installed\.resume(?:\.\d+)?|(?:installed\.)?installed__[^.]+__resume(?:\.\d+)?|(?:mcp\.)?mcp__[^.]+__resume(?:\.\d+)?)$/;
+
+/** Standing rules store only names, including legacy names from approval cards. */
+export function toolAllowsStandingApproval(toolName: string): boolean {
+  const name = toolName.trim().toLowerCase();
+  return !toolRequiresExplicitApproval(name) && !MCP_CONTINUATION_RULE_NAME.test(name);
+}
+
 /**
  * A run the owner started: their own message in the app or a chat app they linked, a follow-up
  * they wrote, the close of their call, or a routine, whose prompt they wrote. A chat-app message
@@ -283,64 +296,6 @@ export function approvalCardExpires(trigger: string): boolean {
 }
 
 /**
- * Tools whose results bring in nothing from outside during the run: confirmations of the bot's own
- * writes, the owner's answers, and the product's own saved state (memory, skills, history), which
- * is treated like the conversation already in context. save_page confirms the bot's own write; its
- * read mode returns a page's stored source and taints the run in its handler. Every other result
- * (pages, search hits, files, connector data, the screen, shell output, other bots) can carry text
- * an attacker wrote, and taints the run. New tools taint by default.
- */
-const OWN_STATE_RESULT_TOOLS = new Set([
-  "ask_user",
-  // Only confirms what the bot itself sent.
-  "send_email",
-  "connect_app",
-  "attach_file",
-  // Only confirms the bot's own address.
-  "claim_email_address",
-  "delete_email",
-  "end_call",
-  "feedback",
-  "generate_secret",
-  "list_fleet",
-  "list_secrets",
-  "message_user",
-  "post_item",
-  "read_history",
-  "recall_memory",
-  "reflect_memory",
-  "remember",
-  "render_plot",
-  "request_secret",
-  "save_memory",
-  "save_page",
-  "save_shared_memory",
-  "delete_shared_memory",
-  "schedule_cancel",
-  "schedule_create",
-  "schedule_list",
-  "schedule_update",
-  "scratchpad_add",
-  "scratchpad_complete",
-  "scratchpad_list",
-  "scratchpad_remove",
-  "scratchpad_update",
-  "search_history",
-  "settle_thread",
-  "skill_create",
-  "skill_delete",
-  "skill_read",
-  "skill_update",
-  "task_catalog",
-  "update_preferences",
-  "write_file",
-]);
-
-export function toolResultTaintsRun(toolName: string): boolean {
-  return !OWN_STATE_RESULT_TOOLS.has(toolName);
-}
-
-/**
  * A connector read still sends its arguments to the connector's server. Until outside content
  * enters the run, those arguments come from the owner's request. After that, injected text could
  * choose them, so a read skips approval only on a connector this run already used before then or
@@ -353,7 +308,7 @@ export function connectorReadRequiresApproval(input: {
   return input.tainted && !input.connectorTrusted;
 }
 
-const MEMORY_WRITE_TOOLS = new Set(["remember", "save_memory", "save_shared_memory"]);
+const MEMORY_WRITE_TOOLS = new Set(["remember", "save_memory"]);
 const SKILL_WRITE_TOOLS = new Set(["skill_create", "skill_update"]);
 
 /**
@@ -869,15 +824,102 @@ export function approvalRuleEffectChoices(
   rule: ActionApprovalRule,
 ): ReadonlyArray<ActionApprovalRule["effect"]> {
   if (rule.matchKind === "category") return [];
-  if (rule.matchKind === "tool" && toolRequiresExplicitApproval(rule.matchValue)) {
+  if (rule.matchKind === "tool" && !toolAllowsStandingApproval(rule.matchValue)) {
     return APPROVAL_RULE_EFFECTS.filter((effect) => effect !== "always_allow");
   }
   return APPROVAL_RULE_EFFECTS;
 }
 
+export type AppPermissionTool = RpcOutput<"connections/tools">[number];
+export type AppToolPermission = ActionApprovalRule["effect"] | "default";
+export type AppToolPermissionChange = { key: string; permission: AppToolPermission };
+
+export function appToolPermissionChoices(mode: ApprovalMode | null | undefined) {
+  return [
+    { permission: "default", disabled: false },
+    ...APPROVAL_RULE_EFFECTS.map((permission) => ({
+      permission,
+      disabled: !approvalRuleApplies(mode, permission),
+    })),
+  ] satisfies { permission: AppToolPermission; disabled: boolean }[];
+}
+
+export function groupAppPermissionTools(tools: readonly AppPermissionTool[]) {
+  const reads: AppPermissionTool[] = [];
+  const other: AppPermissionTool[] = [];
+  for (const tool of tools) {
+    const group = connectorToolRequiresApproval(tool.name, tool.readOnly) ? other : reads;
+    group.push(tool);
+  }
+  return { reads, other };
+}
+
+export function appToolRules(rules: readonly StoredActionApprovalRule[]) {
+  return new Map(
+    rules
+      .filter((rule) => rule.matchKind === "tool")
+      .map((rule) => [rule.matchValue.toLowerCase(), rule]),
+  );
+}
+
+type AppToolPermissionRequest =
+  | { kind: "set"; input: RpcInput<"approvalRules/set"> }
+  | { kind: "remove"; input: RpcInput<"approvalRules/remove"> };
+
+export function appToolPermissionRequest(
+  { key, permission }: AppToolPermissionChange,
+  rules: ReturnType<typeof appToolRules>,
+  expectedTarget: EffectiveApprovalTarget,
+): AppToolPermissionRequest | undefined {
+  if (permission === "default") {
+    const rule = rules.get(key.toLowerCase());
+    return rule ? { kind: "remove", input: { id: rule.id, expectedTarget } } : undefined;
+  }
+  return {
+    kind: "set",
+    input: { effect: permission, matchKind: "tool", matchValue: key, expectedTarget },
+  };
+}
+
+const APP_TOOL_RULE_PREFIX = "app-tool/";
+
+export function appToolApprovalKey(route?: {
+  connectionId?: string;
+  connectorId: string;
+  resourceId?: string;
+  toolName: string;
+}): string | undefined {
+  if (!route?.connectionId || !route.resourceId) return undefined;
+  return (
+    APP_TOOL_RULE_PREFIX + JSON.stringify([route.connectorId, route.resourceId, route.toolName])
+  );
+}
+
+export function connectorToolApprovalIdentity(
+  name: string,
+  route?: Parameters<typeof appToolApprovalKey>[0],
+) {
+  const approvalName = route?.connectionId ? route.toolName : name;
+  const aliases = approvalName === name ? [] : [name];
+  const appKey = appToolApprovalKey(route);
+  if (appKey) aliases.push(appKey);
+  return { name: approvalName, aliases };
+}
+
 /** A site reads as itself; a tool, app or older category by its name. */
 export function approvalRuleLabel(rule: ActionApprovalRule): string {
-  return rule.matchKind === "site" ? rule.matchValue : humanizeToolName(rule.matchValue);
+  if (rule.matchKind === "site") return rule.matchValue;
+  if (rule.matchKind === "tool" && rule.matchValue.startsWith(APP_TOOL_RULE_PREFIX)) {
+    try {
+      const parts: unknown = JSON.parse(rule.matchValue.slice(APP_TOOL_RULE_PREFIX.length));
+      if (Array.isArray(parts) && typeof parts[1] === "string" && typeof parts[2] === "string") {
+        return `${humanizeToolName(parts[1])} · ${humanizeToolName(parts[2])}`;
+      }
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+  }
+  return humanizeToolName(rule.matchValue);
 }
 
 /** A built-in tool a person can add a rule for. */

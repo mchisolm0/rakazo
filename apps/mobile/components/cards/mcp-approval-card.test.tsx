@@ -77,7 +77,11 @@ afterEach(async () => {
 const button = (label: string) =>
   [...container.querySelectorAll("button")].find((item) => item.textContent === label);
 const render = (card = block) =>
-  act(async () => root.render(<McpApprovalCard botId="bot-1" threadId="thread-1" block={card} />));
+  act(async () =>
+    root.render(
+      <McpApprovalCard botId="bot-1" threadId="thread-1" messageId="message-1" block={card} />,
+    ),
+  );
 const listed = {
   ...block,
   name: "Planning Notes",
@@ -95,7 +99,7 @@ it("signs in to a listed server in the app, then gives it to the bot", async () 
   expect(signIn).toHaveBeenCalledWith(expect.any(Function), "server-1");
   expect(rpc).toHaveBeenCalledWith(
     "mcp/assignments/approve",
-    { botId: "bot-1", serverId: "server-1", threadId: "thread-1" },
+    { botId: "bot-1", serverId: "server-1", threadId: "thread-1", messageId: "message-1" },
     expect.anything(),
   );
   await act(async () => answer.resolve({}));
@@ -118,7 +122,7 @@ it("approves once on a double tap, holds both buttons, then shows it connected",
   });
   expect(rpc).toHaveBeenCalledExactlyOnceWith(
     "mcp/assignments/approve",
-    { botId: "bot-1", serverId: "server-1", threadId: "thread-1" },
+    { botId: "bot-1", serverId: "server-1", threadId: "thread-1", messageId: "message-1" },
     { requestContext: expect.objectContaining({ apiBase: "http://api.test" }) },
   );
   expect(button("Not now")!.disabled).toBe(true);

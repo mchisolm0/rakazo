@@ -317,7 +317,7 @@ describePostgres("what a run reads of its thread (PostgreSQL)", () => {
             100,
             undefined,
             undefined,
-            { sourceMessageId: firstDelivery },
+            { answers: { sourceMessageId: firstDelivery } },
           ),
         )
       ).map((message) => message.id);

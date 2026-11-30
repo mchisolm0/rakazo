@@ -26,6 +26,10 @@ import type { Prisma, PrismaClient } from "@rakazo/db";
 import { SpaceDeletionInProgressError } from "@rakazo/db";
 import type { Adapter } from "chat";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SlackInstallProvider } from "../providers/messaging/slack/slack-install-provider.js";
+import { slackOutbound } from "../providers/messaging/slack/slack-messaging.js";
+import { telegramOutbound } from "../providers/messaging/telegram/telegram-messaging.js";
+import { whatsappOutbound } from "../providers/messaging/whatsapp/whatsapp-messaging.js";
 import { userProgressClientNonce } from "../runs/lifecycle/user-progress.js";
 import { ChatSdkMessagingSurface, MessagingSendError } from "./chat-sdk-surface.js";
 import { InstalledMessagingSurface } from "./installed-messaging-surface.js";
@@ -144,6 +148,7 @@ function createWorld() {
     }>,
     runs: [] as Array<{
       id: string;
+      spaceId?: string;
       botId: string;
       threadId: string;
       userId: string;
@@ -161,7 +166,7 @@ function createWorld() {
       kind: string;
       status: string;
       replyThreadId: string | null;
-      externalConversation: { conversationId: string };
+      externalConversation: { provider?: string; conversationId: string };
     }>,
     channels: [{ id: "ch-1", provider: "sendblue", threadId: "sendblue:grp-1", name: "Family" }],
     channelMembers: [
@@ -518,7 +523,24 @@ const PLATFORMS: MessagingPlatformDescriptor[] = [
   { provider: "sendblue", capabilities: { direct: true, groups: true, receipt: "typing" } },
   {
     provider: "telegram",
+    outbound: telegramOutbound,
     capabilities: { direct: true, groups: false, receipt: null, files: true },
+  },
+  // A named Telegram mount shares its adapter's facts, and WhatsApp declares its own.
+  {
+    provider: "telegram-work",
+    outbound: telegramOutbound,
+    capabilities: { direct: true, groups: false, receipt: null, files: true },
+  },
+  {
+    provider: "whatsapp",
+    outbound: whatsappOutbound,
+    capabilities: { direct: true, groups: false, receipt: null, files: true },
+  },
+  {
+    provider: "slack",
+    outbound: slackOutbound,
+    capabilities: { direct: true, groups: true, receipt: "reaction" },
   },
 ];
 
@@ -644,6 +666,7 @@ function addRun(
   });
   world.runs.push({
     id,
+    spaceId: "ws-1",
     botId,
     threadId,
     userId: input.userId ?? "user-1",
@@ -817,6 +840,23 @@ describe("deliverRun to a 1:1 chat", () => {
     await t.delivery.deliverRun("run-1");
 
     expect(bodies(t)).toEqual(["I made a Test dashboard for you."]);
+  });
+
+  it("links each page to where it opens in the app when the web origin is set", async () => {
+    const t = setup({ webOrigin: "https://app.example.test" });
+    addRun(t.world, {
+      replies: [
+        { id: "m-1", blocks: [{ kind: "page", pageId: "cm1", version: 1, title: "Q3 [draft]" }] },
+        text("m-2", "Also see [Plan](page:cm2), not `[Plan](page:cm2)`."),
+      ],
+    });
+    await t.delivery.deliverRun("run-1");
+
+    // Sendblue shows text as written, so a link is the title then the address.
+    expect(bodies(t)).toEqual([
+      "Q3 [draft] (https://app.example.test/page/cm1?space=ws-1)",
+      "Also see Plan (https://app.example.test/page/cm2?space=ws-1), not `[Plan](page:cm2)`.",
+    ]);
   });
 
   it.each([
@@ -1745,6 +1785,18 @@ describe("deliverRun to a group", () => {
     );
   });
 
+  it.each(["```\nnpm test\n```\nAll passed.", "- one\n- two", "| a | b |\n| - | - |\n| 1 | 2 |"])(
+    "puts a Markdown reply that opens with a block under its sender's name: %j",
+    async (reply) => {
+      const t = setup();
+      linkProvider(t.world, TELEGRAM);
+      groupRun(t.world, [text("m-1", reply)]);
+      await t.delivery.deliverRun("run-1");
+
+      expect(bodies(t)).toEqual([`Alice's agent:\n\n${reply}`]);
+    },
+  );
+
   it("orders a run's messages strictly", async () => {
     const t = setup();
     groupRun(t.world, [text("m-1", "checking"), text("m-2", "here is the answer")]);
@@ -1926,7 +1978,7 @@ describe("deliverRun for team chat", () => {
       kind: input.kind ?? "direct",
       status: input.messageStatus ?? "running",
       replyThreadId: "1700.1",
-      externalConversation: { conversationId: "slack:C1" },
+      externalConversation: { provider: "slack", conversationId: "slack:C1" },
     });
   }
 
@@ -1955,6 +2007,56 @@ describe("deliverRun for team chat", () => {
     ]);
     expect(t.world.externalMessages[0]!.status).toBe("delivered");
     expect(sendJobs(t)).toEqual([]);
+  });
+
+  it("links the reply's pages, and a page it only shows as a card, to where they open", async () => {
+    const t = setup({ webOrigin: "https://app.example.test" });
+    teamChatRun(t.world, {
+      replies: [
+        {
+          id: "m-1",
+          blocks: [
+            { kind: "text", text: "Here is [Plan](page:cm1)." },
+            { kind: "page", pageId: "cm1", version: 1, title: "Plan" },
+            { kind: "page", pageId: "cm2", version: 1, title: "Budget" },
+          ],
+        },
+      ],
+    });
+    await t.delivery.deliverRun("run-1");
+
+    expect(bodies(t)).toEqual([
+      "Here is [Plan](https://app.example.test/page/cm1?space=ws-1).\n[Budget](https://app.example.test/page/cm2?space=ws-1)",
+    ]);
+  });
+
+  it("links a page shown earlier in the run that the reply does not name", async () => {
+    const t = setup({ webOrigin: "https://app.example.test" });
+    teamChatRun(t.world, {
+      replies: [
+        { id: "m-1", blocks: [{ kind: "page", pageId: "cm1", version: 1, title: "Plan" }] },
+        { id: "m-2", blocks: [{ kind: "page", pageId: "cm1", version: 2, title: "Final plan" }] },
+        text("m-3", "Done."),
+      ],
+    });
+    await t.delivery.deliverRun("run-1");
+
+    expect(bodies(t)).toEqual([
+      "Done.\n[Final plan](https://app.example.test/page/cm1?space=ws-1)",
+    ]);
+  });
+
+  it("sends a page an ambient reply only shows as a card", async () => {
+    const t = setup({ webOrigin: "https://app.example.test" });
+    teamChatRun(t.world, {
+      kind: "ambient",
+      replies: [
+        { id: "m-1", blocks: [{ kind: "page", pageId: "cm1", version: 1, title: "Q3 [draft]" }] },
+      ],
+    });
+    await t.delivery.deliverRun("run-1");
+
+    expect(bodies(t)).toEqual(["[Q3 \\[draft\\]](https://app.example.test/page/cm1?space=ws-1)"]);
   });
 
   it("records nothing for progress or before the run ends", async () => {
@@ -2610,6 +2712,47 @@ describe("conversation order", () => {
       ["msg:m-1:3", part("c"), "sent"],
     ]);
     expect(t.world.outbound.every((row) => row.sourceMessageId === "m-1")).toBe(true);
+  });
+
+  it("splits a long reply before sending it through a Slack workspace install", async () => {
+    const { messaging, sendToThread } = createSurface();
+    const provider: MessagingInstallProvider = new SlackInstallProvider({
+      clientId: "fake-client",
+      clientSecret: "fake-secret",
+      signingSecret: "fake-signing-secret",
+      redirectUri: "https://example.test/callback",
+    });
+    vi.spyOn(provider, "surface").mockReturnValue(messaging);
+    const installation = {
+      id: "install-1",
+      provider: "slack",
+      workspaceId: "team-1",
+      workspaceName: "Test workspace",
+      spaceId: "ws-1",
+      userId: "user-1",
+      botId: "bot-1",
+      credential: "fake-token",
+    };
+    const installed = new InstalledMessagingSurface(
+      {
+        get: vi.fn(),
+        getById: vi.fn(async () => installation),
+        removeWorkspace: vi.fn(),
+      },
+      provider,
+    );
+    const t = setup({ messaging: installed });
+    linkProvider(t.world, {
+      provider: "slack",
+      address: "team-1:U1",
+      dmThreadId: "slack~install-1:D1:",
+    });
+    const paragraphs = ["a".repeat(8_000), "b".repeat(8_000)];
+    addRun(t.world, { replies: [text("m-1", paragraphs.join("\n\n"))] });
+
+    await t.delivery.deliverRun("run-1");
+
+    expect(sendToThread.mock.calls.map(([request]) => request.body)).toEqual(paragraphs);
   });
 
   it("adds no parts to a reply the previous release split at other points", async () => {

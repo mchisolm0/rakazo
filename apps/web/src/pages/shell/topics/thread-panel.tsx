@@ -1,6 +1,7 @@
 import { plural } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { Bot, LoginFieldInput, ThreadMessage, TopicSummary } from "@rakazo/contracts";
+import { bestEffort } from "@rakazo/logging/best-effort";
 import {
   activeThreadRuns,
   answerableAskMessageIds,
@@ -126,7 +127,7 @@ export function ThreadPanel({
         ...(dismiss ? { dismiss: true as const } : {}),
       });
       // The answer is saved; the live stream catches up a failed read.
-      await refresh().catch(() => undefined);
+      await bestEffort("refresh a thread after an answer", refresh());
     },
     [rpc, target],
   );

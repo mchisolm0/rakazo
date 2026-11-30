@@ -16,8 +16,9 @@ import {
   parsePluginDirectory,
   parsePluginSource,
   previewPluginInstall,
+  readPublicPluginText,
 } from "./plugin-connectors.js";
-import { createPluginMarketplace, publicRead } from "./plugin-marketplace.js";
+import { createPluginMarketplace } from "./plugin-marketplace.js";
 
 /** A marketplace plugin's remote connector, as a bot can offer it from chat. */
 export type MarketplaceConnector = {
@@ -138,7 +139,7 @@ export function createMarketplaceConnectors(
     network?: RemoteTransportDependencies;
   } = {},
 ): MarketplaceConnectors {
-  const read = options.read ?? publicRead;
+  const read = options.read ?? readPublicPluginText;
   const marketplace = createPluginMarketplace(read);
   return {
     async find(app, signal) {
