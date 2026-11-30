@@ -435,8 +435,15 @@ describe.skipIf(!enabled)("organization app connections (PostgreSQL)", () => {
       state: "replacement-request",
     });
     const admin = client("admin", second);
-    const { connectionId } = await admin.reconnectOrganization({ connectionId: sharedId });
+    const { connectionId } = await admin.reconnectOrganization({
+      connectionId: sharedId,
+      client: "mobile",
+    });
     expect(connectionId).toBe(sharedId);
+    expect(connector.begin).toHaveBeenLastCalledWith(
+      expect.objectContaining({ redirectUrl: expect.stringMatching(`/${sharedId}/mobile$`) }),
+      expect.anything(),
+    );
     expect(connector.revoke).toHaveBeenCalledWith(
       "fixture-account",
       expect.objectContaining({ organizationId: team }),
@@ -444,22 +451,6 @@ describe.skipIf(!enabled)("organization app connections (PostgreSQL)", () => {
     expect(
       (await client("member", second).list()).filter((row) => row.status !== "revoked"),
     ).toHaveLength(4);
-  });
-
-  it("returns a reconnect started from the mobile app to the app", async () => {
-    vi.mocked(connector.listConnectedRefs!).mockResolvedValueOnce([]);
-    vi.mocked(connector.begin).mockResolvedValueOnce({
-      authorizationUrl: "https://authorization.example.test/",
-      state: "replacement-request",
-    });
-    await client("admin", second).reconnectOrganization({
-      connectionId: sharedId,
-      client: "mobile",
-    });
-    expect(connector.begin).toHaveBeenLastCalledWith(
-      expect.objectContaining({ redirectUrl: expect.stringMatching(`/${sharedId}/mobile$`) }),
-      expect.anything(),
-    );
   });
 
   it("finishes an existing sign-in when an admin reconnects a pending account", async () => {
