@@ -446,6 +446,22 @@ describe.skipIf(!enabled)("organization app connections (PostgreSQL)", () => {
     ).toHaveLength(4);
   });
 
+  it("returns a reconnect started from the mobile app to the app", async () => {
+    vi.mocked(connector.listConnectedRefs!).mockResolvedValueOnce([]);
+    vi.mocked(connector.begin).mockResolvedValueOnce({
+      authorizationUrl: "https://authorization.example.test/",
+      state: "replacement-request",
+    });
+    await client("admin", second).reconnectOrganization({
+      connectionId: sharedId,
+      client: "mobile",
+    });
+    expect(connector.begin).toHaveBeenLastCalledWith(
+      expect.objectContaining({ redirectUrl: expect.stringMatching(`/${sharedId}/mobile$`) }),
+      expect.anything(),
+    );
+  });
+
   it("finishes an existing sign-in when an admin reconnects a pending account", async () => {
     const admin = client("admin", second);
     const { connectionId } = await admin.beginForOrganization({

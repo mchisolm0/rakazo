@@ -238,7 +238,11 @@ export async function beginConnection(
   // The row belongs to this attempt until a revoke takes it or a later begin reuses it.
   const attempt = randomUUID();
   // The card stays on the row through both writes, so whichever call connects it updates the card.
-  const pendingMetadata = { attempt, ...(input.origin ? { origin: input.origin } : {}) };
+  // Only a personal connection marks a chat card; organization cards are marked by their client.
+  const pendingMetadata = {
+    attempt,
+    ...(input.origin && !organizationId ? { origin: input.origin } : {}),
+  };
   const startedAt = Date.now();
   let connectionId: string | undefined;
   function logSetup(

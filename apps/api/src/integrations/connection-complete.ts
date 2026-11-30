@@ -12,7 +12,7 @@ import {
   readHostedSignIn,
   tryLockProviderConnectionScope,
 } from "@rakazo/adapters";
-import type { Actor } from "@rakazo/contracts";
+import type { Actor, AppConnectClient } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import { IsolationError, ProviderTransactionBusyError, recordSecurityEvent } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -373,6 +373,8 @@ export async function reconnectOrganizationConnection(
   deps: RouterDeps,
   context: { actor: Actor; signal?: AbortSignal },
   connectionId: string,
+  /** The client whose callback the sign-in returns to. */
+  client?: AppConnectClient,
 ) {
   const row = await findManagedConnection(deps.prisma, context.actor, connectionId);
   if (!row?.organizationId || row.status === "revoked") throw new IsolationError();
@@ -395,5 +397,5 @@ export async function reconnectOrganizationConnection(
     const needsReconnect = await loadOrganizationReconnectCheck(connector, adapterContext);
     if (!needsReconnect(row)) return { connectionId, authorizationUrl: null };
   }
-  return beginConnection(deps, context, row, row.organizationId, row);
+  return beginConnection(deps, context, { ...row, client }, row.organizationId, row);
 }

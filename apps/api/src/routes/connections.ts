@@ -299,7 +299,8 @@ export function connectionsRoutes(ctx: RouterContext) {
         },
       ),
       reconnectOrganization: authed.connections.reconnectOrganization.handler(
-        ({ context, input }) => reconnectOrganizationConnection(deps, context, input.connectionId),
+        ({ context, input }) =>
+          reconnectOrganizationConnection(deps, context, input.connectionId, input.client),
       ),
       complete: authed.connections.complete.handler(({ context, input }) =>
         completeConnection(deps, context, input),

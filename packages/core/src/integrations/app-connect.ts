@@ -128,7 +128,8 @@ export function appConnectState(
 
 /**
  * The call that starts a card's sign-in. A personal one names the card, so the server updates it
- * however the sign-in comes back; an organization reconnect leaves that to the client.
+ * however the sign-in comes back; an organization reconnect leaves that to the client. Both
+ * return to `client`'s own callback.
  */
 export function appConnectRequest(
   block: AppConnectBlock,
@@ -138,7 +139,10 @@ export function appConnectRequest(
   return block.organizationConnectionId
     ? {
         procedure: "connections/reconnectOrganization" as const,
-        input: { connectionId: block.organizationConnectionId },
+        input: {
+          connectionId: block.organizationConnectionId,
+          ...(client ? { client } : {}),
+        },
       }
     : {
         procedure: "connections/begin" as const,
