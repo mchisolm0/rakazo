@@ -34,12 +34,14 @@ const styles = StyleSheet.create({
 export function McpApprovalCard({
   botId,
   threadId,
+  messageId,
   block,
   accessibilityActions,
   onAccessibilityAction,
 }: {
   botId: string;
   threadId?: string;
+  messageId?: string;
   block: Extract<MessageBlock, { kind: "mcp_approval" }>;
   accessibilityActions?: ViewProps["accessibilityActions"];
   onAccessibilityAction?: ViewProps["onAccessibilityAction"];
@@ -50,13 +52,20 @@ export function McpApprovalCard({
   const [localStatus, setLocalStatus] = useState<"pending" | "connected" | "dismissed">("pending");
   const answer = useSave({
     save: async (action: "authorize" | "approve" | "dismiss", send) => {
-      const input = { botId, serverId: block.serverId, threadId };
+      const input = { botId, serverId: block.serverId, threadId, messageId };
       if (action === "dismiss") {
         await send("mcp/assignments/dismiss", input);
         return "dismissed" as const;
       }
       // A closed sign-in leaves the card as it was, so it can be tried again.
-      if (action === "authorize" && (await signInToMcpServer(send, block.serverId)) === "cancelled")
+      if (
+        action === "authorize" &&
+        (await signInToMcpServer(
+          send,
+          block.serverId,
+          threadId && messageId ? { botId, threadId, messageId } : undefined,
+        )) === "cancelled"
+      )
         return "pending" as const;
       await send("mcp/assignments/approve", input);
       return "connected" as const;

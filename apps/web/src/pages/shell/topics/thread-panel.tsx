@@ -14,6 +14,7 @@ import {
   projectMessageReactions,
   separateAskAnswers,
 } from "@rakazo/core";
+import { bestEffort } from "@rakazo/logging/best-effort";
 import { Button, cn, SectionHeading, Textarea } from "@rakazo/ui-web";
 import { ArrowUp, Square, X } from "lucide-react";
 import type { ComponentProps, CSSProperties, KeyboardEvent, ReactNode } from "react";
@@ -126,7 +127,7 @@ export function ThreadPanel({
         ...(dismiss ? { dismiss: true as const } : {}),
       });
       // The answer is saved; the live stream catches up a failed read.
-      await refresh().catch(() => undefined);
+      await bestEffort("refresh a thread after an answer", refresh());
     },
     [rpc, target],
   );

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { UsageTotalField } from "@rakazo/contracts";
+import type { UsageBreakdown, UsageDateRange, UsageTotalField } from "@rakazo/contracts";
 import { deferred, flush } from "@rakazo/core/test-async";
 import type * as UiWeb from "@rakazo/ui-web";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -80,7 +80,7 @@ vi.mock("../../lib/query/query", async (importOriginal) => ({
 
 import { UsageSettingsPanel } from "./UsageSettingsPanel";
 
-type Input = { botId?: string; provider?: string; model?: string; range: string };
+type Input = { botId?: string; provider?: string; model?: string; range: UsageDateRange };
 
 const point = (modelCalls: number, totalTokens: number, costUsd: number | null) => ({
   modelCalls,
@@ -93,7 +93,7 @@ const point = (modelCalls: number, totalTokens: number, costUsd: number | null) 
   incomplete: [] as UsageTotalField[],
 });
 
-const usageFor = (input: Input) => ({
+const usageFor = (input: Input): UsageBreakdown => ({
   range: input.range,
   bots: [
     { id: "bot-a", name: "Alpha", deleted: false, runs: 2, ...point(3, 400, 0.04) },
@@ -115,6 +115,7 @@ const usageFor = (input: Input) => ({
       cachedTokens: 250,
     },
   ],
+  routines: [],
   overTimeUnit: "day",
   overTime: [{ date: "2026-11-10", ...point(3, 400, 0.04) }],
 });
@@ -124,12 +125,13 @@ const settle = () => act(flush);
 async function renderPanel(
   entries: typeof catalog.entries = [],
   imageModels: typeof catalog.imageModels = [],
+  usage = usageFor,
 ) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   breakdown.fetch.mockReset();
   catalog.entries = entries;
   catalog.imageModels = imageModels;
-  breakdown.fetch.mockImplementation(async (input: Input) => usageFor(input));
+  breakdown.fetch.mockImplementation(async (input: Input) => usage(input));
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -188,6 +190,38 @@ async function renderPanel(
 
 afterEach(() => {
   document.body.replaceChildren();
+});
+
+it("shows the routine split only when the selection includes routine usage", async () => {
+  const other = { id: null, name: null, botName: null, runs: 1, ...point(2, 167, 0.01) };
+  const routine = {
+    id: "routine-a",
+    name: "Morning brief",
+    botName: "Alpha",
+    runs: 2,
+    ...point(2, 300, 0.03),
+  };
+  const panel = await renderPanel([], [], (input) => ({
+    ...usageFor(input),
+    routines: input.botId ? [other] : [routine, other],
+  }));
+  try {
+    const table = [...panel.container.querySelectorAll("table")].find(
+      (table) => table.querySelector("th")?.textContent === "Routine",
+    );
+    expect(
+      [...table!.querySelectorAll("tbody tr")].map((row) =>
+        [...row.querySelectorAll("td")].map((cell) => cell.textContent),
+      ),
+    ).toEqual([
+      ["Morning briefAlpha", "2", "300", "$0.03"],
+      ["Chats and other work", "1", "167", "$0.01"],
+    ]);
+    await panel.choose("Bot", "Alpha");
+    expect(table!.isConnected).toBe(false);
+  } finally {
+    await panel.unmount();
+  }
 });
 
 it("shows every bot's usage first, then narrows it by bot, model and date range", async () => {

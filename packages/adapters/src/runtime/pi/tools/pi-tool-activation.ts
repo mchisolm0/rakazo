@@ -35,7 +35,8 @@ const LoadedCatalogTool = z.object({
   readOnly: z.boolean(),
 });
 
-const FoundBuiltins = z.object({ tools: z.array(z.object({ name: z.string() })) });
+// Hits that lead to connect_app or service_call carry no tool name.
+const FoundBuiltins = z.object({ tools: z.array(z.object({ name: z.string().optional() })) });
 
 function isCatalogRoute(tool: ConnectorTool, toolName: string): boolean {
   return Boolean(tool.route && !tool.route.resourceId && tool.route.toolName === toolName);

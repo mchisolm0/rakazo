@@ -1,9 +1,10 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useLinkPrompt } from "@rakazo/chat-ui/web";
 import type { MessageBlock } from "@rakazo/contracts";
-import { appConnectLabel } from "@rakazo/core";
+import { appConnectedInput, appConnectRequest, appConnectState } from "@rakazo/core";
 import { bestEffort } from "@rakazo/logging/best-effort";
 import { Button, Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
+import { useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { BuiCard, SuccessPop } from "../../../components/ai/primitives";
@@ -18,11 +19,13 @@ import type { ArtifactTarget } from "../../../lib/pages/artifact-open";
 import { chartViewport } from "../../../lib/pages/chart-viewport";
 import { useArtifactImage } from "../../../lib/pages/use-artifact-image";
 import { importChunk } from "../../../lib/platform/preload-recovery";
-import { useSave } from "../../../lib/query/query";
+import { queryClient, useSave, useSpaceQueries } from "../../../lib/query/query";
 import { rpc } from "../../../lib/query/rpc";
+import { useBoundSpaceId, useSpaceRpc } from "../../../lib/query/space-rpc";
 import type { ErrorDetails } from "../../../lib/query/user-error";
 import { errorDetails, errorText } from "../../../lib/query/user-error";
 import { useEventListener } from "../../../lib/use-event-listener";
+import { useNearViewport } from "../../../lib/use-near-viewport";
 import { galleryImageKey, ImageLightbox, useOpenImage } from "./image-gallery";
 
 export function ChoiceCard({
@@ -167,11 +170,26 @@ export function AppConnectCard({
   const [error, setError] = useState<string | null>(null);
   /** The sign-in under way: a new one replaces it, and its connection is read on return. */
   const attempt = useRef<{ controller: AbortController; connectionId?: string } | null>(null);
-  const status = block.status === "connected" ? "connected" : localStatus;
+  const queries = useSpaceQueries();
+  const connections = useQuery(
+    queries.connections.list.queryOptions({ enabled: Boolean(block.organizationConnectionId) }),
+    queryClient,
+  ).data;
+  const { canAuthorize, status } = appConnectState(block, connections, localStatus);
   useEffect(() => () => attempt.current?.controller.abort(), []);
   // The callback finishes the sign-in and the server updates this card; reading the connection
   // once when the popup hands focus back covers a callback that could not finish it.
   useEventListener(window, "focus", () => void readConnection());
+
+  /** A personal card is updated by the server; an organization reconnect names no card. */
+  async function connected() {
+    setLocalStatus("connected");
+    if (block.organizationConnectionId)
+      await bestEffort(
+        "mark an organization app card connected",
+        rpc.onboarding.appConnected(appConnectedInput(botId, threadId, block, messageId)),
+      );
+  }
 
   async function readConnection() {
     const current = attempt.current;
@@ -185,28 +203,30 @@ export function AppConnectCard({
     );
     if (attempt.current !== current || row?.status !== "connected") return;
     attempt.current = null;
-    setLocalStatus("connected");
+    await connected();
   }
 
   async function authorize() {
+    if (!canAuthorize) return;
     attempt.current?.controller.abort();
     const current = { controller: new AbortController() };
     attempt.current = current;
     setBusy(true);
     setError(null);
     try {
-      const started = await rpc.connections.begin(
-        {
-          connectorId: block.connectorId,
-          provider: block.provider,
-          displayName: appConnectLabel(block),
-          origin: { botId, threadId, ...(messageId ? { messageId } : {}) },
-        },
-        { signal: current.controller.signal },
-      );
+      const request = appConnectRequest(block, {
+        botId,
+        threadId,
+        ...(messageId ? { messageId } : {}),
+      });
+      const options = { signal: current.controller.signal };
+      const started =
+        request.procedure === "connections/reconnectOrganization"
+          ? await rpc.connections.reconnectOrganization(request.input, options)
+          : await rpc.connections.begin(request.input, options);
       if (attempt.current !== current) return;
       if (!started.authorizationUrl) {
-        setLocalStatus("connected");
+        await connected();
         return;
       }
       attempt.current = { ...current, connectionId: started.connectionId };
@@ -240,15 +260,19 @@ export function AppConnectCard({
         <span className="min-w-0 flex-1">
           <span className="block text-body-lg font-medium text-foreground">{block.name}</span>
           <span className="block truncate text-body-sm text-muted-foreground">
-            {block.description}
+            {block.organizationConnectionId ? <Trans>Organization</Trans> : block.description}
           </span>
         </span>
         {status === "connected" ? (
           <SuccessPop label={t`Connected`} />
-        ) : (
+        ) : canAuthorize ? (
           <Button disabled={busy} onClick={() => void authorize()}>
-            {busy ? t`Waiting…` : t`Connect`}
+            {busy ? t`Waiting…` : block.organizationConnectionId ? t`Reconnect` : t`Connect`}
           </Button>
+        ) : (
+          <span className="text-body-sm text-muted-foreground">
+            <Trans>Needs sign-in</Trans>
+          </span>
         )}
       </div>
       {error ? <p className="mt-2 text-label text-destructive">{error}</p> : null}
@@ -351,13 +375,17 @@ type McpApprovalState = "pending" | "connecting" | "connected" | "dismissed";
 export function McpApprovalCard({
   botId,
   threadId,
+  messageId,
   block,
 }: {
   botId: string | undefined;
   threadId: string | undefined;
+  messageId?: string;
   block: Extract<MessageBlock, { kind: "mcp_approval" }>;
 }) {
   const { t } = useLingui();
+  const client = useSpaceRpc();
+  const spaceId = useBoundSpaceId();
   const { name, serverId, transport, endpoint, needsOAuth, status: savedStatus } = block;
   const [localStatus, setLocalStatus] = useState<McpApprovalState>("pending");
   const [error, setError] = useState<ErrorDetails | null>(null);
@@ -384,13 +412,17 @@ export function McpApprovalCard({
     setError(null);
     try {
       if (needsOAuth) {
-        const result = await connectMcpOauth(serverId);
+        const result = await connectMcpOauth(
+          serverId,
+          spaceId,
+          threadId && messageId ? { botId, threadId, messageId } : undefined,
+        );
         if (result === "cancelled") {
           setLocalStatus("pending");
           return;
         }
       }
-      await rpc.mcp.assignments.approve({ botId, serverId, threadId });
+      await client.mcp.assignments.approve({ botId, serverId, threadId, messageId });
       setLocalStatus("connected");
     } catch (err) {
       setError(errorDetails(err, t`Could not approve this server`));
@@ -406,7 +438,7 @@ export function McpApprovalCard({
     setError(null);
     try {
       if (botId) {
-        await rpc.mcp.assignments.dismiss({ botId, serverId, threadId });
+        await client.mcp.assignments.dismiss({ botId, serverId, threadId, messageId });
       }
       setLocalStatus("dismissed");
     } catch (err) {
@@ -560,29 +592,10 @@ export function ArtifactImage({
   name: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [visible, setVisible] = useState(false);
   const container = useRef<HTMLDivElement>(null);
+  const visible = useNearViewport(container);
   const src = useArtifactImage(target, artifactId, visible);
   const openImage = useOpenImage();
-
-  useEffect(() => {
-    const element = container.current;
-    if (!element || typeof IntersectionObserver === "undefined") {
-      setVisible(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setVisible(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: "320px" },
-    );
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
 
   return (
     <div ref={container}>

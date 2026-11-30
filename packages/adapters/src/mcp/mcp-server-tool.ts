@@ -5,6 +5,8 @@ import type { McpServer } from "@rakazo/db";
 import {
   availableInSpace,
   isUniqueViolation,
+  organizationServerAt,
+  personalOrOrganizationItemIn,
   storedMessageBlocks,
   THREAD_LOCK_TRANSACTION_OPTIONS,
 } from "@rakazo/db";
@@ -172,14 +174,17 @@ export async function addMarketplaceConnector(
   // One card per call, even when a replay of it finds the server the first attempt saved.
   const nonce = `connect-app:${executionId}`;
   const matches = await deps.prisma.mcpServer.findMany({
-    where: { endpoint: connector.server.endpoint, ...availableInSpace(run) },
+    where: { endpoint: connector.server.endpoint, ...personalOrOrganizationItemIn(run) },
     select: {
       id: true,
       name: true,
       enabled: true,
       allBots: true,
       headers: true,
-      assignments: { where: { botId }, select: { id: true } },
+      assignments: {
+        where: { botId, spaceId: run.spaceId, userId: run.userId },
+        select: { id: true },
+      },
     },
     orderBy: { enabled: "desc" },
   });
@@ -319,6 +324,9 @@ async function registerMcpServer(
       error: "Secret storage is not available in this deployment.",
     };
   }
+  const shared = await organizationServerAt(deps.prisma, run, parsed.endpoint);
+  if (shared)
+    return { error: `Your organization already added this MCP server as "${shared.name}".` };
   const credentialBlob = buildMcpCredentialBlob(parsed);
   let storedCredential: { id: string; ciphertext: string } | null = null;
   if (credentialBlob) {

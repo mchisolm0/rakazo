@@ -178,6 +178,25 @@ describe("direct tool activation", () => {
     expect(activated).toEqual([{ name: found!.name, tool: found }]);
   });
 
+  it("activates a found built-in listed beside an app to connect", () => {
+    const found = builtinAgentTools.find((tool) => isDeferredTool(tool.name))!;
+    const activated = activatedTools(
+      [
+        {
+          role: "toolResult",
+          toolCallId: "search",
+          toolName: "find_tool",
+          content: [],
+          details: { tools: [{ next: "connect_app", app: "mail" }, { name: found.name }] },
+          isError: false,
+          timestamp: 0,
+        },
+      ],
+      builtinAgentTools,
+    );
+    expect(activated).toEqual([{ name: found.name, tool: found }]);
+  });
+
   it("offers a loaded connector tool by name and runs it as the catalog call", async () => {
     const { offered, executed, completions, events } = await run([load, direct], {
       toolActivation: "direct",

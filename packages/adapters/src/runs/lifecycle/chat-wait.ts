@@ -1,4 +1,8 @@
-import { CONNECTED_RUN_NONCE_PREFIX, QUEUE_HOLDING_RUN_STATUSES } from "@rakazo/core";
+import {
+  APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX,
+  isAppConnectionFollowUp,
+  QUEUE_HOLDING_RUN_STATUSES,
+} from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import { HOLDS_CHAT, handQueuedRunToWorkingRun } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
@@ -11,15 +15,6 @@ import { wakeRun } from "../wakeups/wake-run.js";
 export const CHAT_WAIT_MS = 5 * 60_000;
 
 const CHAT_WAITING_TRIGGERS: readonly string[] = ["routine", "bot_message"];
-
-/** Carrying on after the user connects something from its card waits for a busy chat as well,
- * so it reads what that run did. */
-function waitsForChat(run: { trigger: string; clientNonce: string | null }): boolean {
-  return (
-    CHAT_WAITING_TRIGGERS.includes(run.trigger) ||
-    (run.trigger === "user" && Boolean(run.clientNonce?.startsWith(CONNECTED_RUN_NONCE_PREFIX)))
-  );
-}
 
 interface ChatWaitingRun {
   id: string;
@@ -35,8 +30,12 @@ interface ChatWaitingRun {
   routine: { name: string; inChat: boolean } | null;
 }
 
+function waitsForChat(run: Pick<ChatWaitingRun, "trigger" | "clientNonce">) {
+  return CHAT_WAITING_TRIGGERS.includes(run.trigger) || isAppConnectionFollowUp(run);
+}
+
 /**
- * A scheduled task or a message from another bot never starts beside another run in its chat, so
+ * A scheduled task, a message from another bot or an app connection follow-up waits for its chat, so
  * their messages never mix and it reads what that run did instead of doing the same work at the
  * same time: its claim waits for that run to end. Holds until then; after a while a scheduled task
  * hands itself to that run instead, so a run that goes on for hours does not hold it back. A
@@ -147,21 +146,23 @@ export async function startRunsWaitingOnChat(
       id: { not: run.id },
       threadId: run.threadId,
       botId: run.botId,
-      AND: [
-        {
-          OR: [
-            { trigger: { in: [...CHAT_WAITING_TRIGGERS] } },
-            { trigger: "user", clientNonce: { startsWith: CONNECTED_RUN_NONCE_PREFIX } },
-          ],
-        },
-        { OR: [{ routineId: null }, { routine: { is: { inChat: true } } }] },
-      ],
       status: "queued",
       startedAt: null,
+      OR: [
+        {
+          trigger: { in: [...CHAT_WAITING_TRIGGERS] },
+          OR: [{ routineId: null }, { routine: { is: { inChat: true } } }],
+          wakeAt: { gt: new Date() },
+        },
+        {
+          // The active turn can finish before the follow-up has recorded its wait.
+          trigger: "follow_up",
+          clientNonce: { startsWith: APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX },
+        },
+      ],
       // A retry, or a run backing off after a failed attempt, keeps its own delay.
       retryOfRunId: null,
       attempts: { none: {} },
-      wakeAt: { gt: new Date() },
     },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: { id: true },

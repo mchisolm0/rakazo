@@ -40,5 +40,5 @@ export function mcpConnectedPrompt(name: string): string {
 }
 
 export function appConnectedPrompt(name: string): string {
-  return `The user just connected ${JSON.stringify(name)} from its card, so its tools are available now. Carry on with what they asked for. If nothing is left to do, confirm in one short sentence.`;
+  return `The user just connected ${JSON.stringify(name)} from the chat card. Continue any unfinished work that was waiting for this app. If none remains, briefly confirm the connection.`;
 }

@@ -5,7 +5,12 @@ import {
 } from "@rakazo/contracts";
 import { receiveIncomingShare } from "../lib/composer/incoming-share";
 import { finishReturnedAppConnection } from "../lib/integrations/app-connect-return";
-import { closeSettingsSheet, isSettingsLink, linkScreen } from "../lib/settings/settings-sheet";
+import {
+  closeSettingsSheet,
+  isSettingsLink,
+  linkScreen,
+  stripSettingsReturn,
+} from "../lib/settings/settings-sheet";
 
 const browserCallbacks = new Set(
   [
@@ -28,5 +33,5 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
     return "";
   }
   if (!isSettingsLink(path)) closeSettingsSheet();
-  return isShare ? "/share" : path;
+  return isShare ? "/share" : stripSettingsReturn(path);
 }

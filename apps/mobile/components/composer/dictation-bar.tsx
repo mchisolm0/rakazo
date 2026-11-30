@@ -117,6 +117,8 @@ export function DictationBar({
   const recording = status === "listening";
   const now = useNow(recording ? 1000 : null);
   const busyLabel = status === "preparing" ? t`Preparing dictation` : t`Transcribing`;
+  // The 44-point tap target iOS asks for around the finish circle.
+  const finishHitSlop = (44 - Number(pillStyle.width)) / 2;
   return (
     <View style={{ flex: 1, height, flexDirection: "row", alignItems: "center", gap: 8 }}>
       <Pressable
@@ -153,7 +155,7 @@ export function DictationBar({
         accessibilityLabel={recording ? t`Finish dictation` : busyLabel}
         accessibilityState={{ busy: !recording, disabled: !recording }}
         disabled={!recording}
-        hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+        hitSlop={finishHitSlop}
         onPress={onFinish}
       >
         <GlassSurface

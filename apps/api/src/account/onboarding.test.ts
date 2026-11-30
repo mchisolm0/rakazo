@@ -12,14 +12,20 @@ vi.mock("@rakazo/db", async (original) => ({
   }),
   appendEventInTransaction: vi.fn(async () => ({ seq: 1 })),
 }));
-const queueConnectedRun = vi.hoisted(() => vi.fn(async () => "carry-on"));
-vi.mock("../integrations/connected-run.js", () => ({ queueConnectedRun }));
 // These transactions lock the thread row, which snapshot reads hold for up to 15s.
 const budget = { timeout: 20_000 };
+type ConnectionOrigin = Pick<db.Run, "id" | "botId" | "status" | "trigger"> & {
+  sourceMessage: Pick<db.Message, "id" | "role" | "authorUserId" | "threadId"> | null;
+};
 function fixture(catalog: unknown[]) {
   posted.length = 0;
   const tx = {
     $executeRaw: vi.fn(),
+    task: { create: vi.fn(async () => ({ id: "follow-up-task" })) },
+    run: {
+      findMany: vi.fn(async (): Promise<ConnectionOrigin[]> => []),
+      create: vi.fn(async () => ({ id: "follow-up-run" })),
+    },
     message: {
       findMany: vi.fn(async () => [{ id: "choice", blocks: [{ kind: "choice", answerId: null }] }]),
       update: vi.fn(),
@@ -37,7 +43,7 @@ function fixture(catalog: unknown[]) {
       managedProviders: () => [{ catalog: async () => catalog }],
       managed: vi.fn(() => ({ catalog: async () => catalog })),
     },
-  } as unknown as Parameters<typeof chooseFocus>[0];
+  } as unknown as Parameters<typeof markAppConnected>[0];
   const actor = {
     userId: "user",
     spaceId: "space",
@@ -151,6 +157,27 @@ it("reads a request and a stored card that name no connector as the server's def
   });
 });
 
+it("completes only the matching shared card when the personal account is also connected", async () => {
+  const { deps, actor, tx } = fixture([
+    { connectorId: "fixture", slug: "slack", name: "Slack", connected: true },
+  ]);
+  Object.assign(deps.prisma, { connection: { findFirst: vi.fn(async () => ({ id: "shared" })) } });
+  const personal = {
+    kind: "app_connect",
+    connectorId: "fixture",
+    provider: "slack",
+    name: "Slack",
+    status: "pending",
+  };
+  const shared = { ...personal, organizationConnectionId: "shared" };
+  tx.message.findMany = vi.fn(async () => [{ id: "cards", blocks: [personal, shared] }]) as never;
+  await markAppConnected(deps, actor, "bot", "slack", "fixture", undefined, undefined, "shared");
+  expect(tx.message.update).toHaveBeenCalledWith({
+    where: { id: "cards" },
+    data: { blocks: [personal, { ...shared, status: "connected" }] },
+  });
+});
+
 it("dismisses the pending focus card under the thread-lock budget", async () => {
   const { deps, actor, tx } = fixture([]);
   await dismissFocus(deps, actor, "bot");
@@ -165,7 +192,10 @@ it("does not trust a client's connected claim", async () => {
   const { deps, actor, tx } = fixture([
     { connectorId: "pipedream", slug: "slack", connected: false },
   ]);
-  Object.assign(deps.prisma, { message: { findMany: vi.fn() } });
+  Object.assign(deps.prisma, {
+    message: { findMany: vi.fn() },
+    connection: { findFirst: vi.fn(async () => null) },
+  });
   await markAppConnected(deps, actor, "bot", "slack", "pipedream", "thread");
   expect(deps.prisma.message.findMany).not.toHaveBeenCalled();
   expect(tx.message.update).not.toHaveBeenCalled();
@@ -324,67 +354,164 @@ it("updates the authorized card's own message even outside the bounded scan", as
     where: { id: "middle" },
     data: { blocks: [{ ...card, status: "connected" }] },
   });
+  expect(tx.run.create).not.toHaveBeenCalled();
 });
 
-describe("after a card connects its app", () => {
+function botConnectionFixture() {
+  const f = fixture([
+    { connectorId: "fixture", slug: "calendar", name: "Calendar", connected: true },
+  ]);
   const card = {
-    kind: "app_connect",
-    connectorId: "pipedream",
-    provider: "slack",
-    name: "Slack",
-    status: "pending",
+    id: "requested-connection",
+    seq: 1,
+    runId: "origin-run",
+    botId: "bot",
+    blocks: [
+      {
+        kind: "app_connect",
+        connectorId: "fixture",
+        provider: "calendar",
+        status: "pending",
+      },
+    ],
   };
-  function connected(message: { runId: string | null; botId?: string }) {
-    queueConnectedRun.mockClear();
-    const setup = fixture([
-      { connectorId: "pipedream", slug: "slack", name: "Slack", connected: true },
-    ]);
-    setup.tx.message.findMany = vi.fn(async () => [
-      { id: "card", blocks: [card], botId: "bot", ...message },
-    ]) as never;
-    return setup;
-  }
+  f.tx.message.findMany.mockResolvedValue([card] as never);
+  f.tx.message.update.mockImplementation(async ({ data }) => {
+    card.blocks = data.blocks;
+  });
+  return {
+    ...f,
+    card,
+    complete: () =>
+      markAppConnected(f.deps, f.actor, "bot", "calendar", "fixture", "thread", card.id),
+  };
+}
 
-  it("lets the bot that asked for it carry on", async () => {
-    const { deps, actor, tx } = connected({ runId: "asked" });
-    await markAppConnected(deps, actor, "bot", "slack", "pipedream", "thread", "card");
-    expect(queueConnectedRun).toHaveBeenCalledWith(tx, actor, {
+it("starts one follow-up for the same user and chat when a bot's card connects", async () => {
+  const { complete, deps, tx, actor } = botConnectionFixture();
+  tx.run.findMany.mockResolvedValue([
+    {
+      id: "origin-run",
+      botId: "bot",
+      status: "running",
+      trigger: "user",
+      sourceMessage: {
+        id: "request",
+        threadId: "thread",
+        role: "user",
+        authorUserId: actor.userId,
+      },
+    },
+  ]);
+  await complete();
+  await complete();
+  expect(tx.run.findMany).toHaveBeenCalledWith(
+    expect.objectContaining({
+      where: {
+        id: { in: ["origin-run"] },
+        botId: { in: ["bot"] },
+        bot: { archivedAt: null },
+        threadId: "thread",
+        spaceId: actor.spaceId,
+        userId: actor.userId,
+      },
+    }),
+  );
+  expect(tx.run.create).toHaveBeenCalledExactlyOnceWith({
+    data: {
       botId: "bot",
       threadId: "thread",
-      prompt: expect.stringContaining('"Slack"'),
-    });
-    expect(deps.jobs.enqueue).toHaveBeenCalledWith(
-      expect.objectContaining({ payload: { runId: "carry-on" } }),
-    );
+      spaceId: actor.spaceId,
+      userId: actor.userId,
+      taskId: "follow-up-task",
+      trigger: "follow_up",
+      status: "queued",
+      clientNonce: "app-connected:requested-connection",
+      sourceMessageId: "request",
+    },
+    select: { id: true },
   });
+  expect(deps.jobs.enqueue).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ name: "run.continue", payload: { runId: "follow-up-run" } }),
+  );
+});
 
-  it("takes the server's word for a connection it made itself, without asking the provider", async () => {
-    const { deps, actor } = connected({ runId: "asked" });
-    await markAppConnected(deps, actor, "bot", "slack", "pipedream", "thread", "card", true);
-    expect(deps.connectors.managed).not.toHaveBeenCalled();
-    expect(queueConnectedRun).toHaveBeenCalledWith(
-      expect.anything(),
-      actor,
-      expect.objectContaining({ prompt: expect.stringContaining('"Slack"') }),
-    );
-  });
+it("does not use a bot-authored source as the user's request", async () => {
+  const { complete, tx } = botConnectionFixture();
+  tx.run.findMany.mockResolvedValue([
+    {
+      id: "origin-run",
+      botId: "bot",
+      status: "completed",
+      trigger: "follow_up",
+      sourceMessage: { id: "handoff", threadId: "thread", role: "bot", authorUserId: null },
+    },
+  ]);
+  await complete();
+  expect(tx.run.create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      data: expect.objectContaining({ trigger: "follow_up", sourceMessageId: undefined }),
+    }),
+  );
+});
 
-  it("starts no turn for onboarding's own cards", async () => {
-    const { deps, actor } = connected({ runId: null });
-    await markAppConnected(deps, actor, "bot", "slack", "pipedream", "thread", "card");
-    expect(queueConnectedRun).not.toHaveBeenCalled();
-    expect(deps.jobs.enqueue).not.toHaveBeenCalled();
-  });
+it("resumes the latest request when the user authorizes from an older card", async () => {
+  const { complete, tx, card, actor } = botConnectionFixture();
+  const latest = { ...card, id: "latest-card", seq: 2, runId: "latest-run" };
+  tx.message.findMany.mockImplementation(
+    async (query?: { where: { id?: string } }) =>
+      (query?.where.id ? [card] : [card, latest]) as never,
+  );
+  tx.run.findMany.mockResolvedValue(
+    [card, latest].map((entry) => ({
+      id: entry.runId,
+      botId: "bot",
+      status: "completed",
+      trigger: "user",
+      sourceMessage: {
+        id: `source-${entry.runId}`,
+        threadId: "thread",
+        role: "user",
+        authorUserId: actor.userId,
+      },
+    })),
+  );
 
-  it("starts no turn for another bot than the one whose card it is", async () => {
-    const { deps, actor } = connected({ runId: "asked", botId: "peer" });
-    await markAppConnected(deps, actor, "bot", "slack", "pipedream", "thread", "card");
-    expect(queueConnectedRun).not.toHaveBeenCalled();
-  });
+  await complete();
 
-  it("starts no turn when connected from somewhere other than the bot's card", async () => {
-    const { deps, actor } = connected({ runId: "asked" });
-    await markAppConnected(deps, actor, "bot", "slack", "pipedream", "thread");
-    expect(queueConnectedRun).not.toHaveBeenCalled();
+  expect(tx.run.create).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      data: expect.objectContaining({ sourceMessageId: "source-latest-run" }),
+    }),
+  );
+});
+
+it("leaves another member's connection card pending", async () => {
+  const { complete, tx } = botConnectionFixture();
+  await complete();
+  expect(tx.message.update).not.toHaveBeenCalled();
+  expect(tx.run.create).not.toHaveBeenCalled();
+});
+
+it("takes the server's word for a connection it made itself, without asking the provider", async () => {
+  const { deps, tx, actor, card } = botConnectionFixture();
+  card.blocks[0] = { ...card.blocks[0], name: "Calendar" } as (typeof card.blocks)[0];
+  tx.run.findMany.mockResolvedValue([
+    { id: "origin-run", botId: "bot", status: "completed", trigger: "user", sourceMessage: null },
+  ]);
+  await markAppConnected(
+    deps,
+    actor,
+    "bot",
+    "calendar",
+    "fixture",
+    "thread",
+    card.id,
+    undefined,
+    true,
+  );
+  expect(deps.connectors.managed).not.toHaveBeenCalled();
+  expect(tx.task.create).toHaveBeenCalledWith({
+    data: expect.objectContaining({ prompt: expect.stringContaining('"Calendar"') }),
   });
 });

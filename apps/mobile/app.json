@@ -4,7 +4,7 @@
     "slug": "rakazo",
     "owner": "mchisolm0",
     "scheme": "rakazo",
-    "version": "1.0.19",
+    "version": "1.0.22",
     "orientation": "default",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/icon.png",
@@ -108,6 +108,7 @@
       "./plugins/with-android-no-gwp-asan",
       "./plugins/with-agent-notifications",
       "./plugins/with-app-intents",
+      "./plugins/with-alternate-app-icons",
       "./plugins/with-apple-watch",
       "expo-apple-authentication"
     ],
@@ -177,7 +178,17 @@
               "appExtensions": [
                 {
                   "targetName": "RakazoWatch",
-                  "bundleIdentifier": "com.sowinghope.rakazo.watchkitapp"
+                  "bundleIdentifier": "com.sowinghope.rakazo.watchkitapp",
+                  "entitlements": {
+                    "com.apple.security.application-groups": ["group.com.sowinghope.rakazo"]
+                  }
+                },
+                {
+                  "targetName": "RakazoWatchComplications",
+                  "bundleIdentifier": "com.sowinghope.rakazo.watchkitapp.complications",
+                  "entitlements": {
+                    "com.apple.security.application-groups": ["group.com.sowinghope.rakazo"]
+                  }
                 },
                 {
                   "targetName": "RakazoWidgets",
