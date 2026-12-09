@@ -120,4 +120,157 @@ describe("editOutgoingDraft", () => {
       editOutgoingDraft({ ...effect, request: edited }, draft, outgoingDraftAnswer(values)),
     ).toBeUndefined();
   });
+
+  it("edits array recipients, adds or clears cc and bcc, and preserves read-only from", () => {
+    const multiDraft: OutgoingDraft = {
+      source: "Fastmail",
+      from: "me@example.test",
+      keys: {
+        to: "to",
+        subject: "subject",
+        body: "textBody",
+        from: "from",
+        cc: "cc",
+        bcc: "bcc",
+      },
+      formats: { to: "array", cc: "array", bcc: "array" },
+      values: {
+        kind: "email",
+        to: "sam@example.test",
+        cc: "alex@example.test",
+        subject: "Review",
+        body: "First draft",
+      },
+    };
+    const effect = {
+      id: "effect",
+      request: {
+        from: "me@example.test",
+        to: ["sam@example.test"],
+        cc: ["alex@example.test"],
+        subject: "Review",
+        textBody: "First draft",
+      },
+    };
+    const nextValues = {
+      kind: "email" as const,
+      to: "sam@example.test, pat@example.test",
+      cc: "",
+      bcc: "archive@example.test",
+      subject: "Revised",
+      body: "Updated draft",
+    };
+    expect(editOutgoingDraft(effect, multiDraft, outgoingDraftAnswer(nextValues))).toEqual({
+      values: {
+        kind: "email",
+        to: "sam@example.test, pat@example.test",
+        bcc: "archive@example.test",
+        subject: "Revised",
+        body: "Updated draft",
+      },
+      request: {
+        from: "me@example.test",
+        to: ["sam@example.test", "pat@example.test"],
+        bcc: ["archive@example.test"],
+        subject: "Revised",
+        textBody: "Updated draft",
+      },
+    });
+    expect(
+      editOutgoingDraft(
+        { ...effect, request: { ...effect.request, from: "other@example.test" } },
+        multiDraft,
+        outgoingDraftAnswer(nextValues),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("rejects multiple To addresses on a single-recipient draft and undeclared cc/bcc", () => {
+    const effect = { id: "effect", request: args };
+    expect(
+      editOutgoingDraft(
+        effect,
+        draft,
+        outgoingDraftAnswer({ ...values, to: "a@example.test, b@example.test" }),
+      ),
+    ).toBeUndefined();
+    expect(
+      editOutgoingDraft(effect, draft, outgoingDraftAnswer({ ...values, cc: "copy@example.test" })),
+    ).toBeUndefined();
+  });
+
+  it("round-trips split recipient_email + extra_recipients and upgrades string_or_array recipients", () => {
+    const splitDraft: OutgoingDraft = {
+      source: "Gmail",
+      from: "me@example.test",
+      keys: {
+        to: "recipient_email",
+        extraTo: "extra_recipients",
+        from: "from_email",
+        subject: "subject",
+        body: "body",
+      },
+      formats: { to: "single" },
+      values: {
+        kind: "email",
+        to: "sam@example.test",
+        subject: "Review",
+        body: "Draft",
+      },
+    };
+    const splitEffect = {
+      id: "effect",
+      request: {
+        from_email: "me@example.test",
+        recipient_email: "sam@example.test",
+        subject: "Review",
+        body: "Draft",
+      },
+    };
+    expect(
+      editOutgoingDraft(
+        splitEffect,
+        splitDraft,
+        outgoingDraftAnswer({
+          kind: "email",
+          to: "sam@example.test, alex@example.test",
+          subject: "Review",
+          body: "Draft",
+        }),
+      )?.request,
+    ).toEqual({
+      from_email: "me@example.test",
+      recipient_email: "sam@example.test",
+      extra_recipients: ["alex@example.test"],
+      subject: "Review",
+      body: "Draft",
+    });
+
+    const unionDraft: OutgoingDraft = {
+      source: "Fastmail",
+      keys: { to: "to", subject: "subject", body: "body" },
+      formats: { to: "string_or_array" },
+      values: { kind: "email", to: "sam@example.test", subject: "Review", body: "Draft" },
+    };
+    const unionEffect = {
+      id: "effect",
+      request: { to: "sam@example.test", subject: "Review", body: "Draft" },
+    };
+    expect(
+      editOutgoingDraft(
+        unionEffect,
+        unionDraft,
+        outgoingDraftAnswer({
+          kind: "email",
+          to: "sam@example.test, pat@example.test",
+          subject: "Review",
+          body: "Draft",
+        }),
+      )?.request,
+    ).toEqual({
+      to: ["sam@example.test", "pat@example.test"],
+      subject: "Review",
+      body: "Draft",
+    });
+  });
 });

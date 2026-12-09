@@ -5,7 +5,16 @@ const outgoingDrafts: Readonly<Record<string, OutgoingDraftDescriptor>> = {
   GMAIL_SEND_EMAIL: {
     kind: "email",
     source: "Gmail",
-    keys: { to: "recipient_email", subject: "subject", body: "body" },
+    keys: {
+      to: "recipient_email",
+      extraTo: "extra_recipients",
+      from: "from_email",
+      subject: "subject",
+      body: "body",
+      cc: "cc",
+      bcc: "bcc",
+    },
+    formats: { to: "single", cc: "array", bcc: "array" },
     defaults: { user_id: "me", is_html: false },
     recipientAlias: "to",
   },

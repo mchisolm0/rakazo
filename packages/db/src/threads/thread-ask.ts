@@ -10,7 +10,6 @@ import {
   BOT_SECRET_VALUE_MAX_LENGTH,
   encodeLoginSecret,
   loginAnswerValue,
-  MessageBlock as MessageBlockSchema,
   normalizeOneTimeCode,
 } from "@rakazo/contracts";
 import {
@@ -44,7 +43,10 @@ import { publishSpaceChange } from "../spaces/space-changes.js";
 import { notifyCommittedEvent, notifyRealtime } from "./event-stream.js";
 import type { FinalizeRunResult } from "./events.js";
 import { appendEventInTransaction, transientRunEventsWhere } from "./events.js";
-import { changeMessageBlocks, readMessageBlocks } from "./message-blocks.js";
+import { changeMessageBlocks, pendingAskIn, readMessageBlocks } from "./message-blocks.js";
+
+export { pendingAskIn };
+
 import { createThreadMessageInTransaction, loadMessageAuthor } from "./messages.js";
 import { editOutgoingDraft } from "./outgoing-draft.js";
 import { createPendingSteeringRun, releaseUnreadHandovers } from "./thread-steering.js";
@@ -176,22 +178,6 @@ export interface RunSecretWriter {
     plaintext: string;
     tx: Prisma.TransactionClient;
   }): Promise<void>;
-}
-
-/**
- * The first unanswered ask in one stored message, read entry by entry so a sibling block the current
- * schema rejects cannot hide the card. `entry` is the row's own object, so a write-back can replace
- * exactly that block with `changeMessageBlocks` and leave the rest as they were stored.
- */
-export function pendingAskIn(message: { id: string; blocks: unknown }) {
-  for (const block of readMessageBlocks(message).blocks) {
-    if (block.kind !== "ask" || block.status === "answered") continue;
-    const parsed = MessageBlockSchema.safeParse(block);
-    if (parsed.success && parsed.data.kind === "ask") {
-      return { entry: block, ask: parsed.data };
-    }
-  }
-  return undefined;
 }
 
 /** How many of a run's newest bot messages a card lookup scans. */

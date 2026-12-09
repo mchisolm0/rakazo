@@ -1,13 +1,15 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { MessageBlock, ThreadMessage } from "@rakazo/contracts";
+import type { MessageBlock, OutgoingDraftValues, ThreadMessage } from "@rakazo/contracts";
 import {
-  OutgoingDraftValues,
+  mergeOutgoingDraftValues,
   outgoingDraftAnswer,
   outgoingDraftPresentation,
+  outgoingDraftValuesEqual,
+  validateOutgoingDraftEdit,
 } from "@rakazo/contracts";
-import { Button, Input, Textarea } from "@rakazo/ui-web";
+import { Button, Input, Textarea, toast } from "@rakazo/ui-web";
 import { Mail, MessageSquare } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { ArtifactTarget } from "../../lib/pages/artifact-open";
 import { useSave } from "../../lib/query/query";
 import { errorText } from "../../lib/query/user-error";
@@ -27,7 +29,15 @@ export function OutgoingDraftCard({
   const draft = block.outgoingDraft!;
   const { t } = useLingui();
   const id = useId();
+  const propRevision = draft.revision ?? 0;
   const [values, setValues] = useState(draft.values);
+  const [propValues, setPropValues] = useState(draft.values);
+  const [savedValues, setSavedValues] = useState(draft.values);
+  const appliedRevisionRef = useRef(propRevision);
+  const [showCc, setShowCc] = useState(Boolean(draft.values.kind === "email" && draft.values.cc));
+  const [showBcc, setShowBcc] = useState(
+    Boolean(draft.values.kind === "email" && draft.values.bcc),
+  );
   const answer = useSave({
     save: (input: string, rpc) =>
       rpc.threads.answer({
@@ -37,6 +47,50 @@ export function OutgoingDraftCard({
         answer: input,
       }),
   });
+  const saveDraft = useSave({
+    save: (next: OutgoingDraftValues, rpc) =>
+      rpc.threads.saveOutgoingDraft({
+        ...target,
+        runId: message.runId!,
+        messageId: message.id,
+        values: next,
+      }),
+    onSaved: (saved) => {
+      if (saved.revision < appliedRevisionRef.current) return;
+      appliedRevisionRef.current = saved.revision;
+      setValues(saved.values);
+      setSavedValues(saved.values);
+      if (saved.values.kind === "email") {
+        if (saved.values.cc) setShowCc(true);
+        if (saved.values.bcc) setShowBcc(true);
+      }
+      toast.success(t`Draft saved`);
+    },
+  });
+  const validValues = validateOutgoingDraftEdit(draft, values);
+  if (
+    propRevision > appliedRevisionRef.current ||
+    (propRevision === appliedRevisionRef.current &&
+      !outgoingDraftValuesEqual(propValues, draft.values))
+  ) {
+    const matchesInFlightSave = Boolean(
+      saveDraft.pending &&
+        saveDraft.input &&
+        validValues &&
+        outgoingDraftValuesEqual(validValues, saveDraft.input),
+    );
+    const nextValues = matchesInFlightSave
+      ? draft.values
+      : mergeOutgoingDraftValues(savedValues, values, draft.values);
+    appliedRevisionRef.current = propRevision;
+    setPropValues(draft.values);
+    setSavedValues(draft.values);
+    setValues(nextValues);
+    if (nextValues.kind === "email") {
+      if (nextValues.cc) setShowCc(true);
+      if (nextValues.bcc) setShowBcc(true);
+    }
+  }
   const { status, shown, isEmail } = outgoingDraftPresentation(
     block,
     draft.values,
@@ -45,9 +99,20 @@ export function OutgoingDraftCard({
     !answer.pending && !answer.error ? answer.input : undefined,
   );
   const open = status === "pending";
+  const busy = answer.pending || saveDraft.pending;
+  const dirty = !outgoingDraftValuesEqual(values, savedValues);
+  const activeError = answer.error ?? saveDraft.error;
+  const fromLabel = t`From`;
   const toLabel = t`To`;
+  const ccLabel = t`Cc`;
+  const bccLabel = t`Bcc`;
   const Icon = isEmail ? Mail : MessageSquare;
   const inlineField = "rounded-sm border-transparent px-0 py-0 shadow-none dark:bg-transparent";
+  const rowLabel = `shrink-0 text-body-sm text-muted-foreground${isEmail ? " min-w-10" : ""}`;
+  const canEditCc = Boolean(isEmail && draft.keys.cc);
+  const canEditBcc = Boolean(isEmail && draft.keys.bcc);
+  const ccVisible = canEditCc && (open ? showCc : shown.kind === "email" && Boolean(shown.cc));
+  const bccVisible = canEditBcc && (open ? showBcc : shown.kind === "email" && Boolean(shown.bcc));
 
   return (
     <BuiCard
@@ -64,7 +129,7 @@ export function OutgoingDraftCard({
             {block.detail}
           </p>
         ) : null}
-        <fieldset disabled={answer.pending} className="mt-4 min-w-0">
+        <fieldset disabled={busy} className="mt-4 min-w-0">
           {shown.kind === "email" ? (
             open && values.kind === "email" ? (
               <Input
@@ -78,13 +143,21 @@ export function OutgoingDraftCard({
               <p className="mb-1 break-words py-2 text-body-lg font-semibold">{shown.subject}</p>
             ) : null
           ) : null}
-          <div className="flex min-w-0 items-baseline gap-3 border-b border-border pb-2">
+          {isEmail && draft.from ? (
+            <div className="flex min-w-0 items-baseline gap-3 border-b border-border py-2">
+              <span className={rowLabel}>{fromLabel}</span>
+              <p className="min-w-0 break-all text-body text-muted-foreground">{draft.from}</p>
+            </div>
+          ) : null}
+          <div
+            className={`flex min-w-0 items-baseline gap-3 border-b border-border pb-2${isEmail && draft.from ? " pt-2" : ""}`}
+          >
             {open ? (
-              <label htmlFor={`${id}-to`} className="shrink-0 text-body-sm text-muted-foreground">
+              <label htmlFor={`${id}-to`} className={rowLabel}>
                 {toLabel}
               </label>
             ) : (
-              <span className="shrink-0 text-body-sm text-muted-foreground">{toLabel}</span>
+              <span className={rowLabel}>{toLabel}</span>
             )}
             {open ? (
               <Textarea
@@ -93,14 +166,86 @@ export function OutgoingDraftCard({
                 inputMode={isEmail ? "email" : "text"}
                 spellCheck={false}
                 autoCapitalize="none"
-                className={`${inlineField} min-h-0 resize-none break-all`}
+                className={`${inlineField} min-h-0 flex-1 resize-none break-all`}
                 value={values.to}
                 onChange={(event) => setValues({ ...values, to: event.target.value })}
               />
             ) : (
-              <p className="min-w-0 break-all text-body">{shown.to}</p>
+              <p className="min-w-0 flex-1 break-all text-body">{shown.to}</p>
             )}
+            {open && isEmail && ((canEditCc && !showCc) || (canEditBcc && !showBcc)) ? (
+              <div className="flex shrink-0 items-center gap-2">
+                {canEditCc && !showCc ? (
+                  <button
+                    type="button"
+                    className="text-body-sm text-muted-foreground transition-colors hover:text-foreground"
+                    onClick={() => setShowCc(true)}
+                  >
+                    {ccLabel}
+                  </button>
+                ) : null}
+                {canEditBcc && !showBcc ? (
+                  <button
+                    type="button"
+                    className="text-body-sm text-muted-foreground transition-colors hover:text-foreground"
+                    onClick={() => setShowBcc(true)}
+                  >
+                    {bccLabel}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
+          {ccVisible ? (
+            <div className="flex min-w-0 items-baseline gap-3 border-b border-border py-2">
+              {open ? (
+                <label htmlFor={`${id}-cc`} className={rowLabel}>
+                  {ccLabel}
+                </label>
+              ) : (
+                <span className={rowLabel}>{ccLabel}</span>
+              )}
+              {open && values.kind === "email" ? (
+                <Textarea
+                  id={`${id}-cc`}
+                  rows={1}
+                  inputMode="email"
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  className={`${inlineField} min-h-0 flex-1 resize-none break-all`}
+                  value={values.cc ?? ""}
+                  onChange={(event) => setValues({ ...values, cc: event.target.value })}
+                />
+              ) : shown.kind === "email" ? (
+                <p className="min-w-0 flex-1 break-all text-body">{shown.cc}</p>
+              ) : null}
+            </div>
+          ) : null}
+          {bccVisible ? (
+            <div className="flex min-w-0 items-baseline gap-3 border-b border-border py-2">
+              {open ? (
+                <label htmlFor={`${id}-bcc`} className={rowLabel}>
+                  {bccLabel}
+                </label>
+              ) : (
+                <span className={rowLabel}>{bccLabel}</span>
+              )}
+              {open && values.kind === "email" ? (
+                <Textarea
+                  id={`${id}-bcc`}
+                  rows={1}
+                  inputMode="email"
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  className={`${inlineField} min-h-0 flex-1 resize-none break-all`}
+                  value={values.bcc ?? ""}
+                  onChange={(event) => setValues({ ...values, bcc: event.target.value })}
+                />
+              ) : shown.kind === "email" ? (
+                <p className="min-w-0 flex-1 break-all text-body">{shown.bcc}</p>
+              ) : null}
+            </div>
+          ) : null}
           <div className="py-4">
             {open ? (
               <Textarea
@@ -125,17 +270,32 @@ export function OutgoingDraftCard({
               variant="ghost"
               size="sm"
               className="text-muted-foreground"
-              disabled={answer.pending}
+              disabled={busy}
               onClick={() => answer.run("deny")}
             >
               <Trans>Discard</Trans>
             </Button>
+            {dirty ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy || !validValues}
+                onClick={() => {
+                  if (validValues) saveDraft.run(validValues);
+                }}
+              >
+                <Trans>Save draft</Trans>
+              </Button>
+            ) : null}
             <Button
               type="button"
               size="sm"
               className="min-w-16"
-              disabled={answer.pending || !OutgoingDraftValues.safeParse(values).success}
-              onClick={() => answer.run(outgoingDraftAnswer(values))}
+              disabled={busy || !validValues}
+              onClick={() => {
+                if (validValues) answer.run(outgoingDraftAnswer(validValues));
+              }}
             >
               <Trans>Send</Trans>
             </Button>
@@ -152,9 +312,9 @@ export function OutgoingDraftCard({
           </div>
         )}
       </div>
-      {answer.error ? (
+      {activeError ? (
         <p role="alert" className="px-5 pb-3 text-body-sm text-destructive sm:px-6">
-          {errorText(answer.error, t`Couldn’t submit the draft`)}
+          {errorText(activeError, t`Couldn’t submit the draft`)}
         </p>
       ) : null}
     </BuiCard>

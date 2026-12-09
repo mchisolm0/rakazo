@@ -1,13 +1,15 @@
 import { useLingui } from "@lingui/react/macro";
-import type { MessageBlock } from "@rakazo/contracts";
+import type { MessageBlock, OutgoingDraftValues } from "@rakazo/contracts";
 import {
-  OutgoingDraftValues,
+  mergeOutgoingDraftValues,
   outgoingDraftAnswer,
   outgoingDraftPresentation,
+  outgoingDraftValuesEqual,
+  validateOutgoingDraftEdit,
 } from "@rakazo/contracts";
 import { typeScale } from "@rakazo/ui-tokens";
-import { useState } from "react";
-import { StyleSheet, Text, TextInput, View } from "react-native";
+import { useRef, useState } from "react";
+import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { errorText } from "../../lib/api/user-error";
 import type { MobileArtifactTarget } from "../../lib/artifacts/artifact-open";
 import { native, useMobileTokens } from "../../lib/native/native";
@@ -33,11 +35,57 @@ export function OutgoingDraftCard({
   const { t } = useLingui();
   const tokens = useMobileTokens();
   const readOnly = useThreadReadOnly();
+  const propRevision = draft.revision ?? 0;
   const [values, setValues] = useState(draft.values);
+  const [propValues, setPropValues] = useState(draft.values);
+  const [savedValues, setSavedValues] = useState(draft.values);
+  const appliedRevisionRef = useRef(propRevision);
+  const [showCc, setShowCc] = useState(Boolean(draft.values.kind === "email" && draft.values.cc));
+  const [showBcc, setShowBcc] = useState(
+    Boolean(draft.values.kind === "email" && draft.values.bcc),
+  );
   const answer = useSave({
     save: (input: { runId: string; answer: string }, send) =>
       send("threads/answer", { ...target, messageId, ...input }),
   });
+  const saveDraft = useSave({
+    save: (input: { runId: string; values: OutgoingDraftValues }, send) =>
+      send("threads/saveOutgoingDraft", { ...target, messageId, ...input }),
+    onSaved: (saved) => {
+      if (saved.revision < appliedRevisionRef.current) return;
+      appliedRevisionRef.current = saved.revision;
+      setValues(saved.values);
+      setSavedValues(saved.values);
+      if (saved.values.kind === "email") {
+        if (saved.values.cc) setShowCc(true);
+        if (saved.values.bcc) setShowBcc(true);
+      }
+    },
+  });
+  const validValues = validateOutgoingDraftEdit(draft, values);
+  if (
+    propRevision > appliedRevisionRef.current ||
+    (propRevision === appliedRevisionRef.current &&
+      !outgoingDraftValuesEqual(propValues, draft.values))
+  ) {
+    const matchesInFlightSave = Boolean(
+      saveDraft.pending &&
+        saveDraft.input &&
+        validValues &&
+        outgoingDraftValuesEqual(validValues, saveDraft.input.values),
+    );
+    const nextValues = matchesInFlightSave
+      ? draft.values
+      : mergeOutgoingDraftValues(savedValues, values, draft.values);
+    appliedRevisionRef.current = propRevision;
+    setPropValues(draft.values);
+    setSavedValues(draft.values);
+    setValues(nextValues);
+    if (nextValues.kind === "email") {
+      if (nextValues.cc) setShowCc(true);
+      if (nextValues.bcc) setShowBcc(true);
+    }
+  }
   const { status, shown, isEmail } = outgoingDraftPresentation(
     block,
     draft.values,
@@ -46,11 +94,23 @@ export function OutgoingDraftCard({
     !answer.pending && !answer.error ? answer.input?.answer : undefined,
   );
   const open = status === "pending";
+  const busy = answer.pending || saveDraft.pending;
+  const dirty = !outgoingDraftValuesEqual(values, savedValues);
+  const activeError = answer.error ?? saveDraft.error;
+  const fromLabel = t`From`;
   const toLabel = t`To`;
+  const ccLabel = t`Cc`;
+  const bccLabel = t`Bcc`;
   const caption = [typeScale.caption, { color: tokens.mutedForeground }];
+  const rowLabel = isEmail ? [...caption, styles.emailLabel] : caption;
   const body = [typeScale.body, { color: tokens.foreground }];
+  const mutedBody = [typeScale.body, { color: tokens.mutedForeground }];
   const subjectStyle = [typeScale.headline, { color: tokens.foreground }];
-  const editable = Boolean(open && !answer.pending);
+  const editable = Boolean(open && !busy);
+  const canEditCc = Boolean(isEmail && draft.keys.cc);
+  const canEditBcc = Boolean(isEmail && draft.keys.bcc);
+  const ccVisible = canEditCc && (open ? showCc : shown.kind === "email" && Boolean(shown.cc));
+  const bccVisible = canEditBcc && (open ? showBcc : shown.kind === "email" && Boolean(shown.bcc));
 
   return (
     <View style={[styles.card, { backgroundColor: tokens.card, borderColor: tokens.border }]}>
@@ -86,8 +146,14 @@ export function OutgoingDraftCard({
             <Text style={subjectStyle}>{shown.subject}</Text>
           ) : null
         ) : null}
+        {isEmail && draft.from ? (
+          <View style={[styles.recipient, { borderBottomColor: tokens.border }]}>
+            <Text style={rowLabel}>{fromLabel}</Text>
+            <Text style={[styles.recipientValue, ...mutedBody]}>{draft.from}</Text>
+          </View>
+        ) : null}
         <View style={[styles.recipient, { borderBottomColor: tokens.border }]}>
-          <Text style={caption}>{toLabel}</Text>
+          <Text style={rowLabel}>{toLabel}</Text>
           {open ? (
             <TextInput
               accessibilityLabel={toLabel}
@@ -103,7 +169,61 @@ export function OutgoingDraftCard({
           ) : (
             <Text style={[styles.recipientValue, ...body]}>{shown.to}</Text>
           )}
+          {open && isEmail && ((canEditCc && !showCc) || (canEditBcc && !showBcc)) ? (
+            <View style={styles.recipientToggles}>
+              {canEditCc && !showCc ? (
+                <Pressable accessibilityRole="button" onPress={() => setShowCc(true)}>
+                  <Text style={caption}>{ccLabel}</Text>
+                </Pressable>
+              ) : null}
+              {canEditBcc && !showBcc ? (
+                <Pressable accessibilityRole="button" onPress={() => setShowBcc(true)}>
+                  <Text style={caption}>{bccLabel}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
         </View>
+        {ccVisible ? (
+          <View style={[styles.recipient, { borderBottomColor: tokens.border }]}>
+            <Text style={rowLabel}>{ccLabel}</Text>
+            {open && values.kind === "email" ? (
+              <TextInput
+                accessibilityLabel={ccLabel}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoCorrect={false}
+                multiline
+                value={values.cc ?? ""}
+                onChangeText={(cc) => setValues({ ...values, cc })}
+                style={[styles.input, styles.recipientValue, ...body]}
+                editable={editable}
+              />
+            ) : shown.kind === "email" ? (
+              <Text style={[styles.recipientValue, ...body]}>{shown.cc}</Text>
+            ) : null}
+          </View>
+        ) : null}
+        {bccVisible ? (
+          <View style={[styles.recipient, { borderBottomColor: tokens.border }]}>
+            <Text style={rowLabel}>{bccLabel}</Text>
+            {open && values.kind === "email" ? (
+              <TextInput
+                accessibilityLabel={bccLabel}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoCorrect={false}
+                multiline
+                value={values.bcc ?? ""}
+                onChangeText={(bcc) => setValues({ ...values, bcc })}
+                style={[styles.input, styles.recipientValue, ...body]}
+                editable={editable}
+              />
+            ) : shown.kind === "email" ? (
+              <Text style={[styles.recipientValue, ...body]}>{shown.bcc}</Text>
+            ) : null}
+          </View>
+        ) : null}
         {open ? (
           <TextInput
             accessibilityLabel={t`Message`}
@@ -127,14 +247,27 @@ export function OutgoingDraftCard({
             <NativeActionButton
               label={t`Discard`}
               prominence="quiet"
-              disabled={answer.pending}
+              disabled={busy}
               onPress={() => answer.run({ runId, answer: "deny" })}
             />
+            {dirty ? (
+              <NativeActionButton
+                label={t`Save draft`}
+                prominence="secondary"
+                busy={saveDraft.pending}
+                disabled={busy || !validValues}
+                onPress={() => {
+                  if (validValues) saveDraft.run({ runId, values: validValues });
+                }}
+              />
+            ) : null}
             <NativeActionButton
               label={t`Send`}
               busy={answer.pending && answer.input?.answer !== "deny"}
-              disabled={answer.pending || !OutgoingDraftValues.safeParse(values).success}
-              onPress={() => answer.run({ runId, answer: outgoingDraftAnswer(values) })}
+              disabled={busy || !validValues}
+              onPress={() => {
+                if (validValues) answer.run({ runId, answer: outgoingDraftAnswer(validValues) });
+              }}
             />
           </>
         ) : (
@@ -149,9 +282,9 @@ export function OutgoingDraftCard({
           </Text>
         )}
       </View>
-      {answer.error ? (
+      {activeError ? (
         <Text accessibilityRole="alert" style={[styles.error, { color: tokens.destructive }]}>
-          {errorText(answer.error, t`Couldn’t submit the draft`)}
+          {errorText(activeError, t`Couldn’t submit the draft`)}
         </Text>
       ) : null}
     </View>
@@ -177,6 +310,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   recipientValue: { flex: 1 },
+  emailLabel: { minWidth: 38 },
+  recipientToggles: { flexDirection: "row", alignItems: "center", gap: 10 },
   message: { minHeight: 72, textAlignVertical: "top" },
   footer: {
     flexDirection: "row",

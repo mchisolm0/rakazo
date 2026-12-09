@@ -4273,6 +4273,68 @@ it.each([
   }
 });
 
+it("infers an outgoing email draft descriptor for standard MCP send_email tools using the server name", async () => {
+  const state = {
+    failNext: false,
+    initializations: 0,
+    tools: [
+      {
+        name: "send_email",
+        inputSchema: {
+          type: "object",
+          properties: {
+            from: { type: "string" },
+            to: { type: "array", items: { type: "string" } },
+            cc: { type: "array", items: { type: "string" } },
+            bcc: { type: "array", items: { type: "string" } },
+            subject: { type: "string" },
+            textBody: { type: "string" },
+          },
+          required: ["to", "subject"],
+        },
+      },
+    ],
+  };
+  vi.stubGlobal("fetch", mcpFetch(state));
+  const connector = new McpConnector(
+    {
+      mcpServer: NO_SHARED_SERVERS,
+      botMcpServer: {
+        findMany: vi.fn(async () => [
+          { ...ASSIGNMENT, server: { ...SERVER, name: "Fastmail", slug: "fastmail" } },
+        ]),
+      },
+    } as never,
+    new EncryptedSecretStore("fake-key"),
+    { network: TEST_NETWORK },
+  );
+  try {
+    const tools = await connector.discoverTools({
+      operationId: "test",
+      traceId: "test",
+      spaceId: "w1",
+      userId: "u1",
+      botId: "bot-1",
+      signal: new AbortController().signal,
+    });
+    expect(tools[0]?.outgoingDraft).toEqual({
+      kind: "email",
+      source: "Fastmail",
+      keys: {
+        to: "to",
+        subject: "subject",
+        body: "textBody",
+        from: "from",
+        cc: "cc",
+        bcc: "bcc",
+      },
+      formats: { to: "array", cc: "array", bcc: "array" },
+    });
+  } finally {
+    await connector.close();
+  }
+});
+
 it("drops a text block that repeats structuredContent while keeping errors intact", async () => {
   const payload = { id: "page-1", text: "Full page content" };
   const state = {

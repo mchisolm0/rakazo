@@ -34,7 +34,6 @@ import {
 } from "../network/network-address.js";
 import { createCheckedProxyDispatcher } from "../network/proxy-dispatcher.js";
 import { dispatcherFetch, fetchPairedWithDispatcher } from "../network/undici-fetch.js";
-import { composioMcpToolFields } from "../providers/integration/composio/composio-batch.js";
 import { credentialDigest } from "../secrets/credential-digest.js";
 import { mcpToolAppResourceUri, mcpToolVisibleToModel } from "./mcp-app.js";
 import type { McpCallAsker } from "./mcp-elicitation.js";
@@ -45,6 +44,10 @@ import {
   mcpRequestMeta,
   newRemoteMcpClient,
 } from "./mcp-elicitation.js";
+import { mcpToolFields } from "./mcp-outgoing-draft.js";
+
+export { mcpToolFields };
+
 import { limitMcpResponseBody } from "./mcp-response-limit.js";
 import { withoutDuplicatedStructuredText } from "./mcp-structured-text.js";
 
@@ -134,19 +137,6 @@ export interface SafeRemoteFetch {
 
 const resolveHostname: ResolveHostname = (hostname) =>
   lookup(hostname, { all: true, verbatim: true });
-
-/** The ConnectorTool fields every MCP server's tool maps the same way; name, description
- * and app routing differ by caller. */
-export function mcpToolFields(
-  tool: Tool,
-  endpoint?: string | null,
-): Pick<ConnectorTool, "inputSchema" | "readOnly" | "batch" | "outgoingDraft"> {
-  return {
-    inputSchema: tool.inputSchema as Record<string, unknown>,
-    readOnly: tool.annotations?.readOnlyHint,
-    ...composioMcpToolFields(tool.name, endpoint),
-  };
-}
 
 export async function listRemoteMcpTools(options: RemoteMcpOptions): Promise<ConnectorTool[]> {
   const list: McpRun<ConnectorTool[]> = async (client, signal, router) =>

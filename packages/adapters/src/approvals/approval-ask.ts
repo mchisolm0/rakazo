@@ -1,10 +1,14 @@
-import type { ConnectorTool, ToolBatch } from "@rakazo/adapter-kit";
+import type { ConnectorTool, OutgoingDraftRecipientFormat, ToolBatch } from "@rakazo/adapter-kit";
 import type { AskReceipt, MessageBlock, RoutineUpdateApproval } from "@rakazo/contracts";
 import {
   BOT_INSTRUCTIONS_MAX_LENGTH,
   draftBatchEntry,
+  formatEmailRecipients,
+  MAX_EMAIL_DRAFT_RECIPIENTS,
   OutgoingDraft,
+  parseEmailRecipients,
   TEAM_CHAT_RULES_MAX_LENGTH,
+  validateOutgoingDraftEdit,
 } from "@rakazo/contracts";
 import {
   batchActions,
@@ -559,18 +563,72 @@ function outgoingDraftForApproval(
   return undefined;
 }
 
+function extractEmailRecipients(
+  raw: unknown,
+  format: OutgoingDraftRecipientFormat,
+  required: boolean,
+):
+  | { addresses: string[]; value: string | undefined; format: OutgoingDraftRecipientFormat }
+  | undefined {
+  if (raw === undefined) {
+    if (required) return undefined;
+    return { addresses: [], value: undefined, format };
+  }
+  if (Array.isArray(raw)) {
+    if (format !== "array" && format !== "string_or_array") return undefined;
+    if (raw.length > MAX_EMAIL_DRAFT_RECIPIENTS) return undefined;
+    const addresses: string[] = [];
+    for (const item of raw) {
+      if (typeof item !== "string") return undefined;
+      const parsed = parseEmailRecipients(item, { max: 1 });
+      if (parsed?.length !== 1) return undefined;
+      addresses.push(parsed[0]!);
+    }
+    if (required && addresses.length === 0) return undefined;
+    return {
+      addresses,
+      value: addresses.length > 0 ? formatEmailRecipients(addresses) : undefined,
+      format,
+    };
+  }
+  if (typeof raw === "string") {
+    if (format === "array") return undefined;
+    const parsed = parseEmailRecipients(raw, {
+      allowEmpty: !required,
+      max: format === "single" ? 1 : MAX_EMAIL_DRAFT_RECIPIENTS,
+    });
+    if (!parsed) return undefined;
+    return {
+      addresses: parsed,
+      value: parsed.length > 0 ? formatEmailRecipients(parsed) : undefined,
+      format,
+    };
+  }
+  return undefined;
+}
+
 function previewOutgoingDraft(
   descriptor: NonNullable<ConnectorTool["outgoingDraft"]>,
   args: Record<string, unknown>,
   secrets: string[],
 ) {
   const { kind, source, defaults = {}, recipientAlias } = descriptor;
-  const keys =
+  const resolvedToKey =
     recipientAlias && !Object.hasOwn(args, descriptor.keys.to)
-      ? { ...descriptor.keys, to: recipientAlias }
-      : descriptor.keys;
+      ? recipientAlias
+      : descriptor.keys.to;
+  const hasFrom = Boolean(descriptor.keys.from && Object.hasOwn(args, descriptor.keys.from));
+  const keys = {
+    to: resolvedToKey,
+    ...(descriptor.keys.extraTo ? { extraTo: descriptor.keys.extraTo } : {}),
+    body: descriptor.keys.body,
+    ...(descriptor.keys.subject ? { subject: descriptor.keys.subject } : {}),
+    ...(descriptor.keys.cc ? { cc: descriptor.keys.cc } : {}),
+    ...(descriptor.keys.bcc ? { bcc: descriptor.keys.bcc } : {}),
+    ...(hasFrom && descriptor.keys.from ? { from: descriptor.keys.from } : {}),
+  };
   const editable = new Set(Object.values(keys));
-  // Attachments, extra recipients, formatting and other options stay on the full approval card.
+  // Attachments, extra options and formatting stay on the full approval card.
   if (
     Object.entries(args).some(
       ([key, value]) =>
@@ -578,18 +636,71 @@ function previewOutgoingDraft(
     )
   )
     return undefined;
+
+  if (kind === "message") {
+    const values = { kind, to: args[keys.to], body: args[keys.body] };
+    if (
+      Object.values(values).some(
+        (value) => typeof value === "string" && value !== redactSecrets(value, secrets),
+      )
+    )
+      return undefined;
+    return OutgoingDraft.safeParse({ source, keys, values }).data;
+  }
+
+  const to = extractEmailRecipients(args[keys.to], descriptor.formats?.to ?? "single", true);
+  if (!to?.value) return undefined;
+  const extraTo = keys.extraTo
+    ? extractEmailRecipients(args[keys.extraTo], "array", false)
+    : undefined;
+  if (keys.extraTo && !extraTo) return undefined;
+  const combinedTo = extraTo ? [...to.addresses, ...extraTo.addresses] : to.addresses;
+  if (combinedTo.length > MAX_EMAIL_DRAFT_RECIPIENTS) return undefined;
+  const cc = keys.cc
+    ? extractEmailRecipients(args[keys.cc], descriptor.formats?.cc ?? "array", false)
+    : undefined;
+  if (keys.cc && !cc) return undefined;
+  const bcc = keys.bcc
+    ? extractEmailRecipients(args[keys.bcc], descriptor.formats?.bcc ?? "array", false)
+    : undefined;
+  if (keys.bcc && !bcc) return undefined;
+
+  let from: string | undefined;
+  if (keys.from) {
+    const rawFrom = args[keys.from];
+    if (typeof rawFrom !== "string" || !rawFrom.trim()) return undefined;
+    from = rawFrom;
+  }
+
   const values = {
     kind,
-    to: args[keys.to],
-    body: kind === "email" && !Object.hasOwn(args, keys.body) ? "" : args[keys.body],
+    to: formatEmailRecipients(combinedTo),
+    body: !Object.hasOwn(args, keys.body) ? "" : args[keys.body],
     ...(keys.subject ? { subject: args[keys.subject] } : {}),
+    ...(cc?.value ? { cc: cc.value } : {}),
+    ...(bcc?.value ? { bcc: bcc.value } : {}),
   };
   // A redacted preview must never stand in for the exact message the person reviews.
+  const stringsToCheck = [...Object.values(values), ...(from ? [from] : [])];
   if (
-    Object.values(values).some(
+    stringsToCheck.some(
       (value) => typeof value === "string" && value !== redactSecrets(value, secrets),
     )
   )
     return undefined;
-  return OutgoingDraft.safeParse({ source, keys, values }).data;
+
+  const formats = {
+    ...(to.format !== "single" ? { to: to.format } : {}),
+    ...(cc ? { cc: cc.format } : {}),
+    ...(bcc ? { bcc: bcc.format } : {}),
+  };
+  const draft = OutgoingDraft.safeParse({
+    source,
+    ...(from ? { from } : {}),
+    keys,
+    ...(Object.keys(formats).length > 0 ? { formats } : {}),
+    values,
+  }).data;
+  if (!draft || !validateOutgoingDraftEdit(draft, draft.values)) return undefined;
+  return draft;
 }

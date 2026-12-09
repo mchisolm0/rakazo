@@ -3,6 +3,7 @@ import * as z from "zod";
 import { IncomingBotCallSchema } from "../bots/bot.js";
 import { LOGIN_FIELD_LIMIT, LoginFieldInput } from "../bots/bot-secrets.js";
 import { Id } from "../ids.js";
+import { OutgoingDraftValues } from "../integrations/outgoing-draft.js";
 import {
   TOOL_QUESTION_FIELDS_MAX,
   ToolQuestionValueSchema,
@@ -191,6 +192,22 @@ export const threadsRpc = {
           ),
       )
       .output(z.object({ ok: z.literal(true) })),
+    /** Persists edits on a pending outgoing draft card without sending or discarding it. */
+    saveOutgoingDraft: oc
+      .input(
+        threadTarget.safeExtend({
+          runId: Id,
+          messageId: Id,
+          values: OutgoingDraftValues,
+        }),
+      )
+      .output(
+        z.object({
+          ok: z.literal(true),
+          values: OutgoingDraftValues,
+          revision: z.number().int().nonnegative(),
+        }),
+      ),
     /** Answers a tool's question card while its call waits; only the run's own user may. */
     answerToolQuestion: oc
       .input(
