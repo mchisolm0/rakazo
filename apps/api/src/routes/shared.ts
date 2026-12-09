@@ -6,6 +6,7 @@ import {
   findConnectedModelCredential,
   hasHostedModelCredits,
   hostCredentialSource,
+  isRunnableLocalModel,
   mcpStdioAvailable,
   resolveMemberMainModel,
   sandboxKindCapabilities,
@@ -149,6 +150,7 @@ export async function modelSetup(deps: RouterDeps, actor: Actor) {
     member &&
     (member.credential ||
       member.organizationConnectionId ||
+      isRunnableLocalModel(member.provider, member.modelId) ||
       (deps.billing?.modelCreditsEnabled &&
         (await hasHostedModelCredits(deps.prisma, actor, member.provider))))
       ? member
@@ -185,8 +187,13 @@ export async function botsRunOwnModels(deps: RouterDeps, actor: Actor, botIds: s
             bot.modelId,
           )
         : null;
-      return selectConfiguredModel({ override: bot, overrideCredential, main: null, defaults: {} })
-        .credential;
+      const selected = selectConfiguredModel({
+        override: bot,
+        overrideCredential,
+        main: null,
+        defaults: {},
+      });
+      return Boolean(selected.credential || isRunnableLocalModel(selected.provider, selected.id));
     }),
   );
   return credentials.every(Boolean);

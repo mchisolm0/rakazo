@@ -3169,6 +3169,30 @@ describe("Pi runtime token pacer hook", () => {
     expect(slot.release).toHaveBeenCalled();
     expect(slot.settle).not.toHaveBeenCalled();
   });
+
+  it("switches to a configured keyless local backup model when the primary fails", async () => {
+    vi.stubEnv("RAKAZO_LOCAL_MODELS", local.id);
+    providerState.models.set(
+      `${local.provider}/${local.id}`,
+      local as unknown as Record<string, unknown>,
+    );
+    providerState.stream
+      .mockImplementationOnce(() =>
+        stream(primary, message(primary, [], "error", "503 Service Unavailable")),
+      )
+      .mockImplementationOnce(reply);
+    const input: AgentRunRequest = {
+      ...request([{ provider: local.provider, id: local.id }]),
+      resolveFallbackModel: async (provider, id) => ({ provider, id }),
+    };
+    const events = await run(input);
+    expect(events).toContainEqual(expect.objectContaining({ type: "done", text: "Done." }));
+    expect(providerState.stream).toHaveBeenCalledTimes(2);
+    expect(providerState.stream.mock.calls[1]?.[0]).toMatchObject({
+      provider: local.provider,
+      id: local.id,
+    });
+  });
 });
 
 describe("Pi runtime empty replies", () => {

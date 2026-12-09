@@ -4,7 +4,11 @@ import {
   cloudAgentForActor,
   cloudAgentsEnabled,
   cloudAgentsForActor,
+  deploymentModelRole,
   findEffectiveMemoryProvider,
+  isRunnableLocalModel,
+  LOCAL_PROVIDER_ID,
+  localModelIds,
   modelAiRecipient,
   resolveMemberMainModel,
   selectConfiguredModel,
@@ -194,13 +198,33 @@ export async function aiConsentStatus(
         thinkingLevel: null,
         optional: true,
       });
+    const localHelperModel = localModelIds()[0];
+    if (localHelperModel && isRunnableLocalModel(LOCAL_PROVIDER_ID, localHelperModel)) {
+      const defaultApproval = roleChoices.some(
+        (choice) => choice.role === "approval" && choice.position === 0,
+      )
+        ? null
+        : deploymentModelRole("approval", {
+            includedApproval: deps.billing?.modelCreditsEnabled === true,
+          }).primary;
+      selected.push({
+        provider: LOCAL_PROVIDER_ID,
+        id: localHelperModel,
+        credential: null,
+        thinkingLevel: null,
+        optional: !(
+          defaultApproval && isRunnableLocalModel(defaultApproval.provider, defaultApproval.modelId)
+        ),
+      });
+    }
     // Every purpose's models, fallbacks included, can receive a run's content.
     const roleModels = await Promise.all(
       roleChoices.map(async (choice) => {
         const credential = choice.credentialId
           ? await findModelCredentialById(deps.prisma, actor, choice.credentialId)
           : await findModelCredential(deps.prisma, actor, choice.provider, choice.modelId);
-        return credential
+        return credential ||
+          (!choice.credentialId && isRunnableLocalModel(choice.provider, choice.modelId))
           ? {
               provider: choice.provider,
               id: choice.modelId,

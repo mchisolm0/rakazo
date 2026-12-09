@@ -26,6 +26,7 @@ import {
 } from "../../models/credits/model-credit-observer.js";
 import type { SavedDeploymentModel } from "../../models/deployment-model.js";
 import {
+  isRunnableLocalModel,
   loadAdminDeploymentModelKey,
   matchingAdminDeploymentModel,
   resolveDeploymentModel,
@@ -240,8 +241,11 @@ export async function resolveModelKey(...args: Parameters<typeof resolveModelKey
   }
   const apiKey = material.apiKey ?? runtimeKey;
   if (apiKey) args[6]?.([apiKey]);
+  const localModel = !credential && isRunnableLocalModel(provider, args[5]);
   const callObserver =
-    !credential && billingEnabled ? await hostedModelCreditObserver(deps.prisma, scope) : undefined;
+    !credential && !localModel && billingEnabled
+      ? await hostedModelCreditObserver(deps.prisma, scope)
+      : undefined;
   const fundingOfferingId =
     creditOfferingId ??
     (!operatorFunded && !credential
@@ -671,7 +675,12 @@ export async function resolveConnectedModelKey(
     { credentialId },
   );
   if (credentialId && !credential) throw new Error(PINNED_PROVIDER_NOT_CONNECTED);
-  if (!credential && provider !== hostedProvider && !approvedModelCreditOffering(provider, modelId))
+  if (
+    !credential &&
+    !isRunnableLocalModel(provider, modelId) &&
+    provider !== hostedProvider &&
+    !approvedModelCreditOffering(provider, modelId)
+  )
     throw new Error(PINNED_PROVIDER_NOT_CONNECTED);
   const resolved = await resolveModelKey(
     deps,

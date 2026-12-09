@@ -566,3 +566,53 @@ it("allows included speech consent with saved non-default voice preferences", as
   ).toHaveLength(2);
   expect(granted.recipients.filter((recipient) => recipient.allowed)).toHaveLength(2);
 });
+
+it("discloses a configured local server as required when approval uses it and optional when only helpers can", async () => {
+  vi.stubEnv("RAKAZO_LOCAL_MODELS", "local-judge");
+  vi.stubEnv("RAKAZO_LOCAL_MODELS_URL", "http://100.64.0.10:8080/v1");
+  try {
+    const { deps, actor } = setup();
+    deps.env.agentRuntime = "pi";
+    // With no member approval choice, deployment auto-review defaults to the local server.
+    const defaultApprovalStatus = await aiConsentStatus(deps, actor, { uses: ["model"] });
+    expect(defaultApprovalStatus.recipients).toHaveLength(1);
+    expect(defaultApprovalStatus.recipients[0]?.name).toContain("http://100.64.0.10:8080");
+    expect(defaultApprovalStatus.recipients[0]?.optional).toBeUndefined();
+
+    // When another provider handles approval, the local server is only reachable by helpers.
+    vi.mocked(deps.prisma.userModelRoleChoice.findMany).mockResolvedValue([
+      {
+        role: "approval",
+        position: 0,
+        provider: "openai",
+        modelId: "gpt-4o",
+        credentialId: null,
+        creditOfferingId: null,
+      },
+    ] as never);
+    const optionalStatus = await aiConsentStatus(deps, actor, { uses: ["model"] });
+    expect(optionalStatus.recipients).toEqual([
+      expect.objectContaining({
+        name: expect.stringContaining("http://100.64.0.10:8080"),
+        optional: true,
+      }),
+    ]);
+
+    vi.mocked(deps.prisma.userModelRoleChoice.findMany).mockResolvedValue([
+      {
+        role: "approval",
+        position: 0,
+        provider: "local",
+        modelId: "local-judge",
+        credentialId: null,
+        creditOfferingId: null,
+      },
+    ] as never);
+    const requiredStatus = await aiConsentStatus(deps, actor, { uses: ["model"] });
+    expect(requiredStatus.recipients).toHaveLength(1);
+    expect(requiredStatus.recipients[0]?.name).toContain("http://100.64.0.10:8080");
+    expect(requiredStatus.recipients[0]?.optional).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

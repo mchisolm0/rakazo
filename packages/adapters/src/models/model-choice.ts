@@ -4,6 +4,7 @@ import { connectedModelChoices as pickerModelChoices } from "@rakazo/core";
 import { listAvailablePiCatalog } from "../runtime/pi/models/pi-catalog-availability.js";
 import type { PiCatalogEntry } from "../runtime/pi/models/pi-models.js";
 import { listPiCatalog, offeredCatalog } from "../runtime/pi/models/pi-models.js";
+import { isRunnableLocalModel } from "./deployment-model.js";
 import { listModelCredentials } from "./model-credential-list.js";
 import type { BotModelChangeDeps } from "./model-selection.js";
 import { modelCredentialAuthKindsForSpace, spaceCanRunCatalogModel } from "./model-selection.js";
@@ -38,6 +39,7 @@ export async function connectedModelChoices(
   const catalog = offeredCatalog(listAvailablePiCatalog(auth.byProvider, auth.byModel)).filter(
     (entry) => {
       if (entry.placeholder || !spaceCanRunCatalogModel(auth, entry)) return false;
+      if (isRunnableLocalModel(entry.provider, entry.id)) return true;
       const kind = auth.byModel[entry.provider]?.[entry.id] ?? auth.byProvider[entry.provider];
       return kind !== undefined && kind !== "disconnected";
     },

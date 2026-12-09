@@ -4,6 +4,7 @@ import {
   effectiveModelRole,
   hasHostedModelCredits,
   isAutoReviewCheckerConfigured,
+  isRunnableLocalModel,
   loadUserIncomingCalls,
   meetingCalendarScope,
   nativeCalendarScope,
@@ -849,6 +850,9 @@ async function loadAutoReviewSettings(deps: RouterDeps, actor: Actor, scope?: Se
   );
   const checkerAvailable =
     connections.some(Boolean) ||
+    memberChoices.some(
+      (choice) => !choice.credentialId && isRunnableLocalModel(choice.provider, choice.modelId),
+    ) ||
     (
       await Promise.all(
         memberChoices.map((choice) =>

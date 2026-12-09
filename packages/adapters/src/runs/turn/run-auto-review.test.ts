@@ -566,3 +566,25 @@ it("passes the data retention choice and who pays to a language-model checker", 
     billing: "api_key",
   });
 });
+
+it("runs a member-selected local checker when configured and rejects an unconfigured one", async () => {
+  vi.stubEnv("RAKAZO_LOCAL_MODELS", "local-judge");
+  vi.mocked(findConnectedModelCredential).mockResolvedValueOnce(null);
+  await expect(
+    autoReviewCheckerProvider(
+      checkerDeps,
+      reviewScope,
+      { memberChecker: true, registerSecrets: vi.fn() },
+      { provider: "local", model: "local-judge" },
+    ),
+  ).resolves.toBeDefined();
+  vi.mocked(findConnectedModelCredential).mockResolvedValueOnce(null);
+  await expect(
+    autoReviewCheckerProvider(
+      checkerDeps,
+      reviewScope,
+      { memberChecker: true, registerSecrets: vi.fn() },
+      { provider: "local", model: "unconfigured-model" },
+    ),
+  ).rejects.toMatchObject({ name: "CheckerConnectionUnavailableError" });
+});

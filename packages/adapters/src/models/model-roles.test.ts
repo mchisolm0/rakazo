@@ -493,3 +493,44 @@ describe("an admin's default for everyone", () => {
     });
   });
 });
+
+describe("operator local server models", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("selects a configured local main model or bot override without a personal connection", () => {
+    vi.stubEnv("RAKAZO_LOCAL_MODELS", "local-a,local-b");
+    expect(
+      selectConfiguredModel({
+        ...defaults,
+        main: { provider: "local", modelId: "local-a", credential: null },
+        defaults: deploymentDefaults,
+      }),
+    ).toMatchObject({ provider: "local", id: "local-a", credential: null });
+    expect(
+      selectConfiguredModel({
+        ...defaults,
+        override: { modelProvider: "local", modelId: "local-b", thinkingLevel: "high" },
+        defaults: deploymentDefaults,
+      }),
+    ).toMatchObject({ provider: "local", id: "local-b", credential: null, thinkingLevel: "high" });
+  });
+
+  it("falls back when a local choice is unconfigured or excluded by the provider allowlist", () => {
+    vi.stubEnv("RAKAZO_LOCAL_MODELS", "local-a");
+    expect(
+      selectConfiguredModel({
+        ...defaults,
+        main: { provider: "local", modelId: "missing", credential: null },
+        defaults: deploymentDefaults,
+      }),
+    ).toMatchObject({ provider: "settings-provider", id: "settings-model" });
+    vi.stubEnv("RAKAZO_MODEL_PROVIDER_ALLOWLIST", "openrouter");
+    expect(
+      selectConfiguredModel({
+        ...defaults,
+        main: { provider: "local", modelId: "local-a", credential: null },
+        defaults: deploymentDefaults,
+      }),
+    ).toMatchObject({ provider: "settings-provider", id: "settings-model" });
+  });
+});

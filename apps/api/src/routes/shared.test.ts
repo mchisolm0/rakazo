@@ -3,10 +3,12 @@ import { IDLE_TIMEOUT_MS } from "@rakazo/core";
 import type { Deferred } from "@rakazo/core/test-async";
 import { deferred } from "@rakazo/core/test-async";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HEARTBEAT, HEARTBEAT_MS, withHeartbeats } from "./shared.js";
+import type { RouterDeps } from "../router.js";
+import { botsRunOwnModels, HEARTBEAT, HEARTBEAT_MS, modelSetup, withHeartbeats } from "./shared.js";
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe("withHeartbeats", () => {
@@ -226,5 +228,54 @@ describe("withHeartbeats", () => {
 
     await expect(stream.next()).resolves.toEqual({ done: false, value: "keep" });
     await expect(stream.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+});
+
+describe("operator local server models in setup and send gates", () => {
+  const actor = { userId: "member-example", spaceId: "space-example" } as Parameters<
+    typeof modelSetup
+  >[1];
+
+  it("treats a configured local main model and local bot override as runnable without a connection", async () => {
+    vi.stubEnv("RAKAZO_LOCAL_MODELS", "local-a,local-b");
+    const deps = {
+      prisma: {
+        spaceMember: { findUnique: vi.fn(async () => null) },
+        spaceSettingOverride: { findUnique: vi.fn(async () => null) },
+        userModelRoleChoice: {
+          findMany: vi.fn(async () => [
+            {
+              role: "main",
+              position: 0,
+              provider: "local",
+              modelId: "local-a",
+              credentialId: null,
+              creditOfferingId: null,
+              thinkingLevel: null,
+            },
+          ]),
+        },
+        userModelCredential: { findFirst: vi.fn(async () => null) },
+        userModelPreference: { findFirst: vi.fn(async () => null) },
+        deploymentSettings: { findUnique: vi.fn(async () => null) },
+        bot: {
+          findMany: vi.fn(async () => [
+            { modelProvider: "local", modelId: "local-b", thinkingLevel: null },
+          ]),
+        },
+      },
+      secrets: { load: vi.fn() },
+      env: {
+        agentRuntime: "pi",
+        deploymentModelConfigured: false,
+        defaultProvider: "openrouter",
+        defaultModel: "example/default",
+      },
+    } as unknown as RouterDeps;
+
+    const setup = await modelSetup(deps, actor);
+    expect(setup.needsModel).toBe(false);
+    expect(setup.main).toMatchObject({ provider: "local", modelId: "local-a" });
+    expect(await botsRunOwnModels(deps, actor, ["bot-1"])).toBe(true);
   });
 });
