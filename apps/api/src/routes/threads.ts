@@ -30,6 +30,7 @@ import {
   loadMessageAuthor,
   lockSpaceGroup,
   openTopic,
+  saveOutgoingDraft,
   settleTopic,
   THREAD_LOCK_TRANSACTION_OPTIONS,
   touchGroupUpdatedAt,
@@ -604,6 +605,22 @@ export function threadsRoutes(ctx: RouterContext) {
         }
         await wakeRun(deps.jobs, input.runId);
         return { ok: true as const };
+      }),
+      saveOutgoingDraft: authed.threads.saveOutgoingDraft.handler(async ({ context, input }) => {
+        const target = await resolveThreadTarget(deps.prisma, context.actor, input);
+        const saved = await saveOutgoingDraft(deps.prisma, {
+          spaceId: context.actor.spaceId,
+          threadId: target.threadId,
+          runId: input.runId,
+          messageId: input.messageId,
+          userId: context.actor.userId,
+          values: input.values,
+        });
+        if (!saved) {
+          throw new ClientError("CONFLICT", "This draft is no longer awaiting approval");
+        }
+        await deps.events.notify(saved.threadId, saved.seq);
+        return { ok: true as const, values: saved.values, revision: saved.revision };
       }),
       answerToolQuestion: authed.threads.answerToolQuestion.handler(async ({ context, input }) => {
         const target = await resolveThreadTarget(deps.prisma, context.actor, input);

@@ -122,6 +122,149 @@ describe("buildApprovalAskBlock", () => {
     ).not.toHaveProperty("outgoingDraft");
   });
 
+  it("previews email drafts with from, multiple recipients, cc, and bcc and falls back on secret or invalid shapes", () => {
+    const outgoingDraft = {
+      kind: "email" as const,
+      source: "Fastmail",
+      keys: {
+        to: "to",
+        subject: "subject",
+        body: "textBody",
+        from: "from",
+        cc: "cc",
+        bcc: "bcc",
+      },
+      formats: {
+        to: "array" as const,
+        cc: "array" as const,
+        bcc: "array" as const,
+      },
+    };
+    const options = { outgoingDraft, allowOutgoingDraft: true };
+    expect(
+      buildApprovalAskBlock(
+        "effect",
+        "send_email",
+        {
+          from: "me@example.test",
+          to: ["sam@example.test", "alex@example.test"],
+          cc: ["team@example.test"],
+          subject: "Update",
+          textBody: "Ready to review.",
+        },
+        [],
+        options,
+      ),
+    ).toMatchObject({
+      outgoingDraft: {
+        source: "Fastmail",
+        from: "me@example.test",
+        keys: {
+          to: "to",
+          subject: "subject",
+          body: "textBody",
+          from: "from",
+          cc: "cc",
+          bcc: "bcc",
+        },
+        formats: { to: "array", cc: "array", bcc: "array" },
+        values: {
+          kind: "email",
+          to: "sam@example.test, alex@example.test",
+          cc: "team@example.test",
+          subject: "Update",
+          body: "Ready to review.",
+        },
+      },
+    });
+    expect(
+      buildApprovalAskBlock(
+        "effect",
+        "send_email",
+        {
+          from: "secret-sender@example.test",
+          to: ["sam@example.test"],
+          subject: "Update",
+          textBody: "Ready",
+        },
+        ["secret-sender"],
+        options,
+      ),
+    ).not.toHaveProperty("outgoingDraft");
+    expect(
+      buildApprovalAskBlock(
+        "effect",
+        "send_email",
+        {
+          to: "sam@example.test",
+          subject: "Update",
+          textBody: "Ready",
+        },
+        [],
+        options,
+      ),
+    ).not.toHaveProperty("outgoingDraft");
+  });
+
+  it("merges split recipient_email + extra_recipients with from_email and preserves string_or_array", () => {
+    const composioDraft = {
+      kind: "email" as const,
+      source: "Gmail",
+      keys: {
+        to: "recipient_email",
+        extraTo: "extra_recipients",
+        from: "from_email",
+        subject: "subject",
+        body: "body",
+        cc: "cc",
+        bcc: "bcc",
+      },
+      formats: { to: "single" as const, cc: "array" as const, bcc: "array" as const },
+    };
+    expect(
+      buildApprovalAskBlock(
+        "effect",
+        "GMAIL_SEND_EMAIL",
+        {
+          from_email: "me@example.test",
+          recipient_email: "sam@example.test",
+          extra_recipients: ["alex@example.test"],
+          subject: "Sync",
+          body: "See notes.",
+        },
+        [],
+        { outgoingDraft: composioDraft, allowOutgoingDraft: true },
+      ),
+    ).toMatchObject({
+      outgoingDraft: {
+        from: "me@example.test",
+        keys: { to: "recipient_email", extraTo: "extra_recipients", from: "from_email" },
+        values: { to: "sam@example.test, alex@example.test" },
+      },
+    });
+
+    const unionDraft = {
+      kind: "email" as const,
+      source: "Fastmail",
+      keys: { to: "to", subject: "subject", body: "body" },
+      formats: { to: "string_or_array" as const },
+    };
+    expect(
+      buildApprovalAskBlock(
+        "effect",
+        "send_email",
+        { to: "sam@example.test", subject: "Sync", body: "Ready" },
+        [],
+        { outgoingDraft: unionDraft, allowOutgoingDraft: true },
+      ),
+    ).toMatchObject({
+      outgoingDraft: {
+        formats: { to: "string_or_array" },
+        values: { to: "sam@example.test" },
+      },
+    });
+  });
+
   it("offers no Always allow on an approval that asks every time", () => {
     const block = buildApprovalAskBlock(
       "effect-1",

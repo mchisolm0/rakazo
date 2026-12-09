@@ -458,6 +458,20 @@ describeWithDatabase("API authorization and resource isolation", () => {
         },
       ],
       [
+        "threads/saveOutgoingDraft",
+        {
+          botId: "missing-bot",
+          runId: "missing-run",
+          messageId: "missing-message",
+          values: {
+            kind: "email",
+            to: "sam@example.test",
+            subject: "Nope",
+            body: "Nope",
+          },
+        },
+      ],
+      [
         "threads/answerToolQuestion",
         { botId: "missing-bot", messageId: "missing-message", action: "decline" },
       ],
@@ -889,6 +903,20 @@ describeWithDatabase("API authorization and resource isolation", () => {
           runId: ownerRun.id,
           messageId: "missing-message",
           answer: "intruder answer",
+        },
+      ],
+      [
+        "threads/saveOutgoingDraft",
+        {
+          botId: ownerBot.id,
+          runId: ownerRun.id,
+          messageId: "missing-message",
+          values: {
+            kind: "email",
+            to: "sam@example.test",
+            subject: "intruder draft",
+            body: "intruder body",
+          },
         },
       ],
       [

@@ -1,4 +1,5 @@
 import type { MessageBlock } from "@rakazo/contracts";
+import { MessageBlock as MessageBlockSchema } from "@rakazo/contracts";
 import type { Prisma } from "../database/client.js";
 import { warnJsonColumnOnce } from "../database/json-column.js";
 
@@ -92,4 +93,20 @@ export function changeMessageBlocks(
   });
   if (blocks.length < stored.length) warnDropped(message, stored.length - blocks.length);
   return changed ? { stored: stored as Prisma.InputJsonArray, blocks } : null;
+}
+
+/**
+ * The first unanswered ask in one stored message, read entry by entry so a sibling block the current
+ * schema rejects cannot hide the card. `entry` is the row's own object, so a write-back can replace
+ * exactly that block with `changeMessageBlocks` and leave the rest as they were stored.
+ */
+export function pendingAskIn(message: StoredMessage) {
+  for (const block of readMessageBlocks(message).blocks) {
+    if (block.kind !== "ask" || block.status === "answered") continue;
+    const parsed = MessageBlockSchema.safeParse(block);
+    if (parsed.success && parsed.data.kind === "ask") {
+      return { entry: block, ask: parsed.data };
+    }
+  }
+  return undefined;
 }

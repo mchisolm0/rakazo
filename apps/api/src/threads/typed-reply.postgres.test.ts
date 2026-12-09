@@ -14,6 +14,7 @@ import {
   runAsSystem,
   runAsTenant,
   SpaceDeletionInProgressError,
+  saveOutgoingDraft,
 } from "@rakazo/db";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadTarget } from "./thread-target.js";
@@ -1010,6 +1011,110 @@ describe.skipIf(!enabled)("typed replies to waiting cards (PostgreSQL)", () => {
       });
     },
   );
+
+  it("saves outgoing draft edits while keeping the run waiting and lets the owner send later", async () => {
+    const outgoingDraft: OutgoingDraft = {
+      source: "Mail",
+      keys: { to: "to", subject: "subject", body: "body", cc: "cc" },
+      formats: { to: "single", cc: "array" },
+      values: { kind: "email", to: "sam@example.test", subject: "Handoff", body: "Before edits" },
+    };
+    const effectId = randomUUID();
+    const fixture = await waitingCard({
+      kind: "ask",
+      text: "Mail",
+      status: "pending",
+      approvalEffectId: effectId,
+      outgoingDraft,
+      actions: [
+        { id: "allow", label: "Send" },
+        { id: "deny", label: "Discard" },
+      ],
+    });
+    await system.externalEffect.create({
+      data: {
+        id: effectId,
+        spaceId: actor.spaceId,
+        runId: fixture.run.id,
+        kind: "send_email",
+        idempotencyKey: `key-${effectId}`,
+        status: "intended",
+        request: { to: "sam@example.test", subject: "Handoff", body: "Before edits" },
+      },
+    });
+
+    const savedValues = {
+      kind: "email" as const,
+      to: "taylor@example.test",
+      cc: "pat@example.test",
+      subject: "Updated handoff",
+      body: "Saved work in progress",
+    };
+    await expect(
+      runAsTenant(actor, () =>
+        saveOutgoingDraft(prisma, {
+          spaceId: actor.spaceId,
+          threadId,
+          runId: fixture.run.id,
+          messageId: fixture.message.id,
+          userId: "someone-else",
+          values: savedValues,
+        }),
+      ),
+    ).resolves.toBeNull();
+    const saved = await runAsTenant(actor, () =>
+      saveOutgoingDraft(prisma, {
+        spaceId: actor.spaceId,
+        threadId,
+        runId: fixture.run.id,
+        messageId: fixture.message.id,
+        userId: actor.userId,
+        values: savedValues,
+      }),
+    );
+    expect(saved?.values).toEqual(savedValues);
+    await expect(
+      system.externalEffect.findUniqueOrThrow({ where: { id: effectId } }),
+    ).resolves.toMatchObject({
+      status: "intended",
+      request: {
+        to: "taylor@example.test",
+        cc: ["pat@example.test"],
+        subject: "Updated handoff",
+        body: "Saved work in progress",
+      },
+    });
+    await expect(
+      system.run.findUniqueOrThrow({ where: { id: fixture.run.id } }),
+    ).resolves.toMatchObject({
+      status: "waiting_input",
+    });
+
+    const finalValues = { ...savedValues, body: "Final send" };
+    await expect(
+      runAsTenant(actor, () =>
+        answerRunInput(prisma, {
+          spaceId: actor.spaceId,
+          threadId,
+          runId: fixture.run.id,
+          messageId: fixture.message.id,
+          answeredByUserId: actor.userId,
+          answer: outgoingDraftAnswer(finalValues),
+        }),
+      ),
+    ).resolves.toBe(true);
+    await expect(
+      system.externalEffect.findUniqueOrThrow({ where: { id: effectId } }),
+    ).resolves.toMatchObject({
+      status: "approved",
+      request: {
+        to: "taylor@example.test",
+        cc: ["pat@example.test"],
+        subject: "Updated handoff",
+        body: "Final send",
+      },
+    });
+  });
 
   it.each(["secret", "login", "approval"] as const)(
     "leaves a %s card and its run pending",

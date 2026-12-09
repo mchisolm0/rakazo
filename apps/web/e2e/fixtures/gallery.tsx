@@ -234,7 +234,15 @@ const approvals: Scenario = {
           ],
           outgoingDraft: {
             source: "Gmail",
-            keys: { to: "recipient_email", subject: "subject", body: "body" },
+            from: "alex@example.test",
+            keys: {
+              to: "recipient_email",
+              subject: "subject",
+              body: "body",
+              cc: "cc",
+              bcc: "bcc",
+            },
+            formats: { to: "single", cc: "array", bcc: "array" },
             values: {
               kind: "email",
               to: "sam@example.test",
