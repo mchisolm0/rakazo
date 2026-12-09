@@ -12,6 +12,7 @@ import { CheckerConnectionUnavailableError } from "../../approvals/auto-review-f
 import { DecisionAutoReviewProvider } from "../../approvals/decision-auto-review.js";
 import { decisionModel } from "../../approvals/decision-models.js";
 import { operatorReviewObserver } from "../../approvals/operator-review-usage.js";
+import { isRunnableLocalModel } from "../../models/deployment-model.js";
 import { DataRetentionRefusedError } from "../../models/endpoints/data-retention.js";
 import {
   findConnectedModelCredential,
@@ -105,9 +106,12 @@ export async function autoReviewCheckerProvider(
       onUsage: operatorFunded ? undefined : onUsage,
     });
   }
+  const localChecker =
+    !checker.credentialId && isRunnableLocalModel(checker.provider, checker.model);
   if (
     (memberChecker || checker.credentialId) &&
     !reviewCredential &&
+    !localChecker &&
     !checker.creditOfferingId &&
     !(await hasHostedModelCredits(deps.prisma, { userId, spaceId }, checker.provider))
   ) {

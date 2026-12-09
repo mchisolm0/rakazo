@@ -292,4 +292,31 @@ describe("custom server models", () => {
       model: "local-qwen",
     });
   });
+
+  it("includes configured operator local models without a personal connection", async () => {
+    vi.stubEnv("RAKAZO_LOCAL_MODELS", "example-local");
+    vi.stubEnv("RAKAZO_LOCAL_MODELS_NAME", "Pool");
+    vi.resetModules();
+    try {
+      const fresh = await import("./model-choice.js");
+      const empty = {
+        prisma: {
+          userModelCredential: { findMany: async () => [] },
+          userModelPreference: { findMany: async () => [] },
+        } as unknown as PrismaClient,
+        secretStore: { load: async () => "" },
+      };
+      expect(await fresh.connectedModelChoices(empty, scope)).toEqual([
+        expect.objectContaining({
+          provider: "local",
+          providerName: "Pool",
+          id: "example-local",
+          label: "example-local",
+        }),
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
 });

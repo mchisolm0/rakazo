@@ -25,6 +25,7 @@ import {
   MODEL_REQUEST_LIMIT_ERROR,
 } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
+import { isRunnableLocalModel } from "../../models/deployment-model.js";
 import { groqRequestContextWindow } from "../../models/endpoints/groq-request-budget.js";
 import { affordableOpenRouterOutput } from "../../models/endpoints/openrouter-output-budget.js";
 import type { PacerSlot } from "../../models/endpoints/token-pacer.js";
@@ -416,7 +417,12 @@ export function fallbackAwareModelStream(
         }
         // Never borrow the primary or process-wide key for a backup. Production resolves
         // each candidate lazily from the authenticated user's Space-scoped credential store.
-        if (!config.apiKey && !config.oauth && config.provider !== OPENAI_COMPATIBLE_PROVIDER_ID) {
+        if (
+          !config.apiKey &&
+          !config.oauth &&
+          config.provider !== OPENAI_COMPATIBLE_PROVIDER_ID &&
+          !isRunnableLocalModel(config.provider, config.id)
+        ) {
           skip("No credential is available for the backup model.");
           continue;
         }

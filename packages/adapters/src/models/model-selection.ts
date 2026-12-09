@@ -37,6 +37,7 @@ import {
   providerLiveListsModel,
   readOnce,
 } from "../runtime/pi/models/pi-live-catalog.js";
+import { LOCAL_PROVIDER_ID, localModelIds } from "../runtime/pi/models/pi-local-provider-id.js";
 import type { PiCatalogEntry } from "../runtime/pi/models/pi-models.js";
 import {
   creditsCanPriceModel,
@@ -46,7 +47,7 @@ import {
 } from "../runtime/pi/models/pi-models.js";
 import { CHATGPT_OAUTH_PROVIDER } from "../runtime/pi/models/pi-oauth.js";
 import { OPENAI_COMPATIBLE_PROVIDER_ID } from "../runtime/pi/models/pi-openai-compatible-provider.js";
-import { resolveDeploymentModel } from "./deployment-model.js";
+import { isRunnableLocalModel, resolveDeploymentModel } from "./deployment-model.js";
 import {
   assertAllowedOpenAiCompatibleUrl,
   assertHttpsForKeyedOpenAiCompatibleUrl,
@@ -793,6 +794,14 @@ export type BotModelChangeResult =
   | { ok: true; provider: string | null; model: string | null; thinkingLevel: string | null }
   | { ok: false; error: string };
 
+/** Why a keyless choice on the operator's local server cannot run, or undefined when it can. */
+function localModelChoiceError(provider: string, modelId: string): string | undefined {
+  if (isRunnableLocalModel(provider, modelId)) return undefined;
+  return isRunnableLocalModel(provider, localModelIds()[0])
+    ? UNKNOWN_PROVIDER_MODEL
+    : PINNED_PROVIDER_NOT_CONNECTED;
+}
+
 /**
  * The rules for changing a bot's model and thinking level. `provider` and `model`
  * are the values the bot will have; `current` is what it has now. Settings resend
@@ -816,70 +825,76 @@ export async function validateBotModelChange(
     if (!modelProviderAllowed(modelProviderAllowlist(), provider)) {
       return { ok: false, error: MODEL_PROVIDER_NOT_ALLOWED_ERROR };
     }
-    const hosted =
-      Boolean(deps.hostedProvider) && (await hasHostedModelCredits(deps.prisma, scope, provider));
-    const credential = hosted
-      ? null
-      : await findConnectedModelCredential(deps.prisma, deps.secretStore, scope, provider, model);
-    if (!credential) {
-      if (
-        hosted &&
-        (modelCreditOfferings()
-          ? approvedModelCreditOffering(provider, model)
-          : isCatalogModelChoice(provider, model))
-      ) {
-        if (!creditsCanPriceModel({ provider, id: model }))
-          return { ok: false, error: MODEL_UNPRICED_FOR_CREDITS_ERROR };
-        const allowed = listPiCatalog().find(
-          (entry) => entry.provider === provider && entry.id === model,
-        )?.thinkingLevels;
+    if (provider === LOCAL_PROVIDER_ID) {
+      const localError = localModelChoiceError(provider, model);
+      if (localError) return { ok: false, error: localError };
+    } else {
+      const hosted =
+        Boolean(deps.hostedProvider) && (await hasHostedModelCredits(deps.prisma, scope, provider));
+      const credential = hosted
+        ? null
+        : await findConnectedModelCredential(deps.prisma, deps.secretStore, scope, provider, model);
+      if (!credential) {
         if (
-          input.thinkingLevel &&
-          allowed &&
-          !allowed.some((level) => level === input.thinkingLevel)
-        )
-          return { ok: false, error: "Unsupported thinking level" };
-        return { ok: true, provider, model, thinkingLevel: input.thinkingLevel ?? null };
+          hosted &&
+          (modelCreditOfferings()
+            ? approvedModelCreditOffering(provider, model)
+            : isCatalogModelChoice(provider, model))
+        ) {
+          if (!creditsCanPriceModel({ provider, id: model }))
+            return { ok: false, error: MODEL_UNPRICED_FOR_CREDITS_ERROR };
+          const allowed = listPiCatalog().find(
+            (entry) => entry.provider === provider && entry.id === model,
+          )?.thinkingLevels;
+          if (
+            input.thinkingLevel &&
+            allowed &&
+            !allowed.some((level) => level === input.thinkingLevel)
+          )
+            return { ok: false, error: "Unsupported thinking level" };
+          return { ok: true, provider, model, thinkingLevel: input.thinkingLevel ?? null };
+        }
+        return { ok: false, error: PINNED_PROVIDER_NOT_CONNECTED };
       }
-      return { ok: false, error: PINNED_PROVIDER_NOT_CONNECTED };
-    }
-    const inCatalog =
-      isCatalogModelChoice(provider, model) ||
-      (await credentialLiveListsModel(
-        deps.prisma,
-        deps.secretStore,
-        input.userId,
-        credential.secretId,
-        provider,
-        model,
-        deps.codexCatalog,
-      ));
-    if (provider === OPENAI_COMPATIBLE_PROVIDER_ID) {
-      const error = await validateConnectedModelChoice(
-        deps.prisma,
-        deps.secretStore,
-        scope,
-        provider,
-        model,
-      );
-      if (error) return { ok: false, error };
-    } else if (!inCatalog && credential.defaultModel !== model) {
-      return { ok: false, error: UNKNOWN_PROVIDER_MODEL };
-    }
-    if (inCatalog) {
-      const authError = await validateStoredModelAuth(
-        deps.prisma,
-        deps.secretStore,
-        input.userId,
-        credential.secretId,
-        provider,
-        model,
-        deps.codexCatalog,
-        {
-          onExpiredToken: () => deps.refreshExpiredCredential(scope, credential.secretId, provider),
-        },
-      );
-      if (authError) return { ok: false, error: authError };
+      const inCatalog =
+        isCatalogModelChoice(provider, model) ||
+        (await credentialLiveListsModel(
+          deps.prisma,
+          deps.secretStore,
+          input.userId,
+          credential.secretId,
+          provider,
+          model,
+          deps.codexCatalog,
+        ));
+      if (provider === OPENAI_COMPATIBLE_PROVIDER_ID) {
+        const error = await validateConnectedModelChoice(
+          deps.prisma,
+          deps.secretStore,
+          scope,
+          provider,
+          model,
+        );
+        if (error) return { ok: false, error };
+      } else if (!inCatalog && credential.defaultModel !== model) {
+        return { ok: false, error: UNKNOWN_PROVIDER_MODEL };
+      }
+      if (inCatalog) {
+        const authError = await validateStoredModelAuth(
+          deps.prisma,
+          deps.secretStore,
+          input.userId,
+          credential.secretId,
+          provider,
+          model,
+          deps.codexCatalog,
+          {
+            onExpiredToken: () =>
+              deps.refreshExpiredCredential(scope, credential.secretId, provider),
+          },
+        );
+        if (authError) return { ok: false, error: authError };
+      }
     }
   }
   const thinkingLevel = input.thinkingLevel ?? null;
@@ -995,6 +1010,9 @@ export async function validateConnectedModelChoice(
   modelId: string,
   resolution: ConnectedModelResolution = {},
 ) {
+  if (provider === LOCAL_PROVIDER_ID && !resolution.credentialId) {
+    return localModelChoiceError(provider, modelId);
+  }
   if (resolution.hostedProvider && (await hasHostedModelCredits(prisma, actor, provider))) {
     return (
       modelCreditOfferings()
@@ -1143,6 +1161,9 @@ export function pinnedModelCredentialError(
   credential: { defaultModel: string | null } | null,
 ): string | undefined {
   if (!choice.modelProvider || !usableModelId(choice.modelId)) return undefined;
+  if (choice.modelProvider === LOCAL_PROVIDER_ID) {
+    return localModelChoiceError(choice.modelProvider, usableModelId(choice.modelId)!);
+  }
   if (!credential) return PINNED_PROVIDER_NOT_CONNECTED;
   // The enabled list lives in the secret, so the run path checks openai-compatible ids.
   if (choice.modelProvider === OPENAI_COMPATIBLE_PROVIDER_ID) return undefined;

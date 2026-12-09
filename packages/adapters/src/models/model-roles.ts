@@ -11,7 +11,7 @@ import { appliedModelRole, organizationModelConnectionIn, runAsSystem } from "@r
 import { resolveAutoReviewChecker } from "../approvals/auto-review.js";
 import { approvedModelCreditOffering, modelCreditOfferings } from "../model-credits/offerings.js";
 import type { SavedDeploymentModel } from "./deployment-model.js";
-import { adminDeploymentModel } from "./deployment-model.js";
+import { adminDeploymentModel, isRunnableLocalModel } from "./deployment-model.js";
 import type { ModelChoice, ModelCredential } from "./model-selection.js";
 import { findConnectedModelCredential } from "./model-selection.js";
 
@@ -172,7 +172,7 @@ export function selectConfiguredModel(input: {
 }) {
   const { override: bot, overrideCredential, main } = input;
   const hasOverride = Boolean(bot?.modelProvider && usableModelId(bot.modelId));
-  // A model runs on its own connection, or on the deployment's for its funded provider.
+  // A model runs on its own connection, the operator's local server, or the deployment's funded provider.
   const runnable = (
     provider: string | null | undefined,
     credential: ModelCredential,
@@ -180,6 +180,7 @@ export function selectConfiguredModel(input: {
   ) =>
     Boolean(
       credential ||
+        isRunnableLocalModel(provider, modelId) ||
         (provider &&
           input.hostedProvider &&
           (modelCreditOfferings()

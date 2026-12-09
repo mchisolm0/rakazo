@@ -1652,6 +1652,63 @@ describe("live-only catalog validation", () => {
       enabled.mockRestore();
     }
   });
+
+  it("validates configured operator local models without a stored credential", async () => {
+    const actor = { userId: "u1", spaceId: "s1" };
+    const prisma = {
+      userModelCredential: { findFirst: vi.fn(async () => null), findMany: vi.fn(async () => []) },
+      userModelPreference: { findFirst: vi.fn(async () => null) },
+    } as unknown as PrismaClient;
+    const secretStore = { load: vi.fn(async () => "") };
+    const deps = {
+      prisma,
+      secretStore,
+      refreshExpiredCredential: vi.fn(),
+      defaultModel: vi.fn(async () => ({ provider: null, model: null })),
+    };
+    try {
+      vi.stubEnv("RAKAZO_LOCAL_MODELS", "local-a");
+      expect(
+        await validateBotModelChange(deps, {
+          ...actor,
+          provider: "local",
+          model: "local-a",
+        }),
+      ).toEqual({ ok: true, provider: "local", model: "local-a", thinkingLevel: null });
+      expect(
+        await validateBotModelChange(deps, {
+          ...actor,
+          provider: "local",
+          model: "missing",
+        }),
+      ).toEqual({ ok: false, error: "Unknown model for that provider" });
+      expect(
+        await validateConnectedModelChoice(prisma, secretStore, actor, "local", "local-a"),
+      ).toBeUndefined();
+      expect(
+        await validateConnectedModelChoice(prisma, secretStore, actor, "local", "missing"),
+      ).toBe("Unknown model for that provider");
+      expect(
+        pinnedModelCredentialError(
+          { modelProvider: "local", modelId: "local-a", thinkingLevel: null },
+          null,
+        ),
+      ).toBeUndefined();
+      expect(
+        pinnedModelCredentialError(
+          { modelProvider: "local", modelId: "missing", thinkingLevel: null },
+          null,
+        ),
+      ).toBe("Unknown model for that provider");
+
+      vi.stubEnv("RAKAZO_LOCAL_MODELS", "");
+      expect(
+        await validateConnectedModelChoice(prisma, secretStore, actor, "local", "local-a"),
+      ).toBe("Connect that model provider first");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("connectionServesModel", () => {

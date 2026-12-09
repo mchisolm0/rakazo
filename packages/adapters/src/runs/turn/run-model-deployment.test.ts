@@ -130,4 +130,34 @@ describe("the model an admin set for everyone", () => {
     ).rejects.toThrow(MISSING_MODEL_RUN_ERROR);
     expect(load).not.toHaveBeenCalled();
   });
+
+  it("resolves a configured operator local model without a personal connection", async () => {
+    vi.stubEnv("RAKAZO_LOCAL_MODELS", "local-backup");
+    const { deps } = setup(false);
+    const result = await resolveConnectedModelKey(
+      deps,
+      scope,
+      "local",
+      "local-backup",
+      undefined,
+      true,
+    );
+    expect(result.credential).toBeNull();
+    expect(result.resolved.apiKey).toBeUndefined();
+  });
+
+  it("skips credit metering for a configured local model under legacy credit billing", async () => {
+    vi.stubEnv("RAKAZO_LOCAL_MODELS", "local-a");
+    const { deps } = setup(true);
+    const resolved = await resolveModelKey(
+      deps,
+      scope.userId,
+      scope.spaceId,
+      null,
+      "local",
+      "local-a",
+    );
+    expect(resolved.callObserver).toBeUndefined();
+    expect(resolved.billing).not.toBe("credits");
+  });
 });

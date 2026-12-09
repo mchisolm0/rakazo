@@ -76,6 +76,32 @@ describe("model catalog offered to pickers", () => {
       catalog.mockRestore();
     }
   });
+  it("reports checkerAvailable when the saved approval checker is a configured local model", async () => {
+    vi.stubEnv("RAKAZO_LOCAL_MODELS", "local-judge");
+    try {
+      const { call, prisma } = setup();
+      const client = prisma as unknown as Record<string, unknown>;
+      client.userActionAutoReviewPreference = { findUnique: vi.fn().mockResolvedValue(null) };
+      client.actionAutoReviewPreference = { findUnique: vi.fn().mockResolvedValue(null) };
+      vi.mocked(prisma.userModelCredential.findFirst).mockResolvedValue(null);
+      vi.mocked(prisma.userModelRoleChoice.findMany).mockResolvedValue([
+        {
+          role: "approval",
+          position: 0,
+          provider: adapters.LOCAL_PROVIDER_ID,
+          modelId: "local-judge",
+          credentialId: null,
+          creditOfferingId: null,
+          thinkingLevel: null,
+        },
+      ] as never);
+      const { response } = await call("autoReview/get", {});
+      expect(response.status).toBe(200);
+      expect((await response.json()).json).toMatchObject({ checkerAvailable: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("model backup settings API", () => {

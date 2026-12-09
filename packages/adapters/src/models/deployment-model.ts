@@ -6,6 +6,7 @@ import { LOCAL_PROVIDER_ID, localModelIds } from "../runtime/pi/models/pi-local-
 import type { PiCatalogEntry } from "../runtime/pi/models/pi-models.js";
 import { hiddenCatalogModel, listPiCatalog } from "../runtime/pi/models/pi-models.js";
 
+import { modelProviderAllowed, modelProviderAllowlist } from "./model-provider-allowlist.js";
 import { modelProviderDefinition, modelProviders } from "./model-provider-registry.js";
 import { parseModelSecret } from "./model-secret.js";
 
@@ -34,6 +35,20 @@ export function hostCredentialSource(provider: string): string {
  *
  * Vendor env names and model ids live in the model provider registry, not in core.
  */
+export function isRunnableLocalModel(
+  provider: string | null | undefined,
+  modelId: string | null | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return (
+    provider === LOCAL_PROVIDER_ID &&
+    typeof modelId === "string" &&
+    !modelCreditOfferings(env) &&
+    modelProviderAllowed(modelProviderAllowlist(), LOCAL_PROVIDER_ID) &&
+    localModelIds(env).includes(modelId)
+  );
+}
+
 export function resolveDeploymentModel(env: NodeJS.ProcessEnv = process.env) {
   const offerings = modelCreditOfferings(env);
   if (offerings) {
