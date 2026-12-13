@@ -307,8 +307,15 @@ export async function gateToolCall(
   const { purchase, cardUse, loginUse } = request;
   // Saved logins that ask first require the owner on every use, like saved cards.
   const paying = Boolean(purchase) || Boolean(cardUse) || Boolean(loginUse);
+  const hasOutgoingDraftCall = Boolean(
+    connectorTool?.outgoingDraft ||
+      (connectorTool?.batch?.outgoingDrafts &&
+        batch?.actions.some((action) =>
+          Object.hasOwn(connectorTool.batch!.outgoingDrafts!, action),
+        )),
+  );
   const webhookOutgoingDraft =
-    Boolean(connectorTool?.outgoingDraft || connectorTool?.batch?.outgoingDrafts) &&
+    hasOutgoingDraftCall &&
     run.trigger === "webhook" &&
     !ctx.source.messagingChannelRun &&
     !ctx.thread.groupId;
