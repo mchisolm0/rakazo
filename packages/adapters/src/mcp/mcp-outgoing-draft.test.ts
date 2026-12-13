@@ -343,5 +343,35 @@ describe("inferMcpEmailOutgoingDraft", () => {
         },
       }),
     ).toBeUndefined();
+
+    expect(
+      inferMcpMessageOutgoingDraft({
+        name: "delete_reply",
+        inputSchema: {
+          type: "object",
+          properties: { reviewId: { type: "string" }, body: { type: "string" } },
+          required: ["reviewId", "body"],
+        },
+      }),
+    ).toBeUndefined();
+
+    expect(
+      inferMcpMessageOutgoingDraft({
+        name: "reply_to_review",
+        inputSchema: {
+          type: "object",
+          properties: {
+            reviewId: { type: "string" },
+            body: {
+              oneOf: [
+                { type: "string", maxLength: 10 },
+                { type: "string", maxLength: 20 },
+              ],
+            },
+          },
+          required: ["reviewId", "body"],
+        },
+      }),
+    ).toBeUndefined();
   });
 });

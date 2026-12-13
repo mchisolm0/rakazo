@@ -65,6 +65,35 @@ const MESSAGE_BODY_CANDIDATES = [
   "comment",
 ];
 const READ_ONLY_TARGET_KEY = /(?:id|key)$/i;
+const EXCLUDED_MESSAGE_VERBS = new Set([
+  "archive",
+  "ban",
+  "block",
+  "cancel",
+  "check",
+  "clear",
+  "count",
+  "delete",
+  "dismiss",
+  "fetch",
+  "find",
+  "flag",
+  "get",
+  "hide",
+  "list",
+  "mark",
+  "mute",
+  "pin",
+  "react",
+  "read",
+  "remove",
+  "report",
+  "search",
+  "status",
+  "unpin",
+  "unsend",
+  "destroy",
+]);
 
 function asObject(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -407,18 +436,26 @@ export function inferMcpEmailOutgoingDraft(
 
 function isSendMessageToolName(name: string, title?: string): boolean {
   const tokens = nameTokens(name);
-  if (tokens.some((token) => EXCLUDED_NAME_TOKENS.has(token))) return false;
-  if (tokens.includes("reply")) return true;
+  if (tokens.length === 0) return false;
+  if (tokens.some((token) => EXCLUDED_NAME_TOKENS.has(token) || EXCLUDED_MESSAGE_VERBS.has(token)))
+    return false;
+  const verb = tokens[0];
+  if (verb === "reply") return true;
   if (
-    (tokens.includes("send") || tokens.includes("post")) &&
-    (tokens.includes("message") || tokens.includes("comment"))
+    (verb === "send" || verb === "post") &&
+    (tokens.includes("reply") || tokens.includes("message") || tokens.includes("comment"))
   )
     return true;
   if (!title) return false;
   const titleTokens = nameTokens(title);
-  if (titleTokens.some((token) => EXCLUDED_NAME_TOKENS.has(token))) return false;
+  if (
+    titleTokens.some(
+      (token) => EXCLUDED_NAME_TOKENS.has(token) || EXCLUDED_MESSAGE_VERBS.has(token),
+    )
+  )
+    return false;
   return (
-    (tokens.includes("send") || tokens.includes("post")) &&
+    (verb === "send" || verb === "post") &&
     (titleTokens.includes("reply") ||
       titleTokens.includes("message") ||
       titleTokens.includes("comment"))
@@ -461,17 +498,15 @@ function messageBodySchemaMaxLength(
   const root = inspectBranch(obj, false);
   if (!root.ok) return { ok: false };
   const branches = schemaBranches(obj);
-  if (branches.length === 0) return { ok: false };
-  let resolvedMax = root.maxLength;
-  for (const branch of branches) {
-    if (!isStringBranch(branch)) return { ok: false };
-    const checked = inspectBranch(branch, branch !== obj);
-    if (!checked.ok) return { ok: false };
-    if (checked.maxLength !== undefined) {
-      resolvedMax =
-        resolvedMax === undefined ? checked.maxLength : Math.min(resolvedMax, checked.maxLength);
-    }
-  }
+  if (branches.length !== 1) return { ok: false };
+  const branch = branches[0]!;
+  if (!isStringBranch(branch)) return { ok: false };
+  const checked = inspectBranch(branch, branch !== obj);
+  if (!checked.ok) return { ok: false };
+  const resolvedMax =
+    root.maxLength !== undefined && checked.maxLength !== undefined
+      ? Math.min(root.maxLength, checked.maxLength)
+      : (checked.maxLength ?? root.maxLength);
   return { ok: true, ...(resolvedMax !== undefined ? { maxLength: resolvedMax } : {}) };
 }
 
