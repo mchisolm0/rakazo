@@ -79,6 +79,8 @@ export const OutgoingDraft = z.object({
     .max(254)
     .regex(/^[^\r\n]*$/)
     .optional(),
+  toReadOnly: z.boolean().optional(),
+  maxLength: z.number().int().min(1).max(16_000).optional(),
   values: OutgoingDraftValues,
   keys: z.object({
     to: argumentKey,
@@ -113,7 +115,12 @@ export function validateOutgoingDraftEdit(
 ): OutgoingDraftValues | undefined {
   const parsed = OutgoingDraftValues.safeParse(values);
   if (!parsed.success || parsed.data.kind !== draft.values.kind) return undefined;
-  if (parsed.data.kind === "message") return parsed.data;
+  if (parsed.data.kind === "message") {
+    if (draft.toReadOnly && parsed.data.to !== draft.values.to) return undefined;
+    if (draft.maxLength !== undefined && parsed.data.body.length > draft.maxLength)
+      return undefined;
+    return parsed.data;
+  }
   const toFormat = draft.formats?.to ?? "single";
   const toMax = draft.keys.extraTo || toFormat !== "single" ? MAX_EMAIL_DRAFT_RECIPIENTS : 1;
   const toList = parseEmailRecipients(parsed.data.to, { max: toMax });

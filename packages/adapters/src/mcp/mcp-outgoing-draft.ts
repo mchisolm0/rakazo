@@ -40,6 +40,60 @@ const CC_CANDIDATES = ["cc", "ccemails", "ccaddresses"];
 const BCC_CANDIDATES = ["bcc", "bccemails", "bccaddresses"];
 const FROM_CANDIDATES = ["from", "fromemail", "fromaddress", "sender"];
 const PLAIN_TEXT_HTML_FLAGS = ["ishtml", "includesignature"];
+const MESSAGE_TO_CANDIDATES = [
+  "to",
+  "recipient",
+  "channel",
+  "channelid",
+  "conversationid",
+  "threadid",
+  "reviewkey",
+  "reviewid",
+  "requestid",
+  "ticketid",
+  "target",
+  "targetid",
+];
+const MESSAGE_BODY_CANDIDATES = [
+  "textbody",
+  "text",
+  "body",
+  "reply",
+  "plaintext",
+  "content",
+  "message",
+  "comment",
+];
+const READ_ONLY_TARGET_KEY = /(?:id|key)$/i;
+const EXCLUDED_MESSAGE_VERBS = new Set([
+  "archive",
+  "ban",
+  "block",
+  "cancel",
+  "check",
+  "clear",
+  "count",
+  "delete",
+  "dismiss",
+  "fetch",
+  "find",
+  "flag",
+  "get",
+  "hide",
+  "list",
+  "mark",
+  "mute",
+  "pin",
+  "react",
+  "read",
+  "remove",
+  "report",
+  "search",
+  "status",
+  "unpin",
+  "unsend",
+  "destroy",
+]);
 
 function asObject(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -380,6 +434,130 @@ export function inferMcpEmailOutgoingDraft(
   };
 }
 
+function isSendMessageToolName(name: string, title?: string): boolean {
+  const tokens = nameTokens(name);
+  if (tokens.length === 0) return false;
+  if (tokens.some((token) => EXCLUDED_NAME_TOKENS.has(token) || EXCLUDED_MESSAGE_VERBS.has(token)))
+    return false;
+  const verb = tokens[0];
+  if (verb === "reply") return true;
+  if (
+    (verb === "send" || verb === "post") &&
+    (tokens.includes("reply") || tokens.includes("message") || tokens.includes("comment"))
+  )
+    return true;
+  if (!title) return false;
+  const titleTokens = nameTokens(title);
+  if (
+    titleTokens.some(
+      (token) => EXCLUDED_NAME_TOKENS.has(token) || EXCLUDED_MESSAGE_VERBS.has(token),
+    )
+  )
+    return false;
+  return (
+    (verb === "send" || verb === "post") &&
+    (titleTokens.includes("reply") ||
+      titleTokens.includes("message") ||
+      titleTokens.includes("comment"))
+  );
+}
+
+function messageBodySchemaMaxLength(
+  schema: unknown,
+): { ok: true; maxLength?: number } | { ok: false } {
+  const obj = asObject(schema);
+  if (!obj) return { ok: false };
+  const inspectBranch = (
+    branch: Record<string, unknown>,
+    disallowUnions: boolean,
+  ): { ok: true; maxLength?: number } | { ok: false } => {
+    if (
+      branch.enum !== undefined ||
+      branch.const !== undefined ||
+      branch.pattern !== undefined ||
+      branch.allOf !== undefined ||
+      branch.not !== undefined ||
+      typeof branch.format === "string"
+    )
+      return { ok: false };
+    if (disallowUnions && (branch.anyOf !== undefined || branch.oneOf !== undefined))
+      return { ok: false };
+    if (typeof branch.minLength === "number" && branch.minLength > 1) return { ok: false };
+    let maxLength: number | undefined;
+    if (branch.maxLength !== undefined) {
+      if (
+        typeof branch.maxLength !== "number" ||
+        !Number.isInteger(branch.maxLength) ||
+        branch.maxLength < 1
+      )
+        return { ok: false };
+      if (branch.maxLength <= 16_000) maxLength = branch.maxLength;
+    }
+    return { ok: true, maxLength };
+  };
+  const root = inspectBranch(obj, false);
+  if (!root.ok) return { ok: false };
+  const branches = schemaBranches(obj);
+  if (branches.length !== 1) return { ok: false };
+  const branch = branches[0]!;
+  if (!isStringBranch(branch)) return { ok: false };
+  const checked = inspectBranch(branch, branch !== obj);
+  if (!checked.ok) return { ok: false };
+  const resolvedMax =
+    root.maxLength !== undefined && checked.maxLength !== undefined
+      ? Math.min(root.maxLength, checked.maxLength)
+      : (checked.maxLength ?? root.maxLength);
+  return { ok: true, ...(resolvedMax !== undefined ? { maxLength: resolvedMax } : {}) };
+}
+
+/**
+ * Infers an editable message/reply draft descriptor for an MCP message-send or reply tool from
+ * its name and JSON schema so custom reply MCP servers (store reviews, support feedback, chat
+ * bridges) reuse the inline OutgoingDraftCard with target locking and length caps.
+ */
+export function inferMcpMessageOutgoingDraft(
+  tool: Pick<Tool, "name" | "inputSchema" | "annotations">,
+  sourceName?: string,
+): OutgoingDraftDescriptor | undefined {
+  if (tool.annotations?.readOnlyHint === true) return undefined;
+  if (isSendEmailToolName(tool.name, tool.annotations?.title)) return undefined;
+  if (!isSendMessageToolName(tool.name, tool.annotations?.title)) return undefined;
+  const schema = asObject(tool.inputSchema);
+  if (!schema || (schema.type !== undefined && schema.type !== "object")) return undefined;
+  const properties = asObject(schema.properties);
+  if (!properties) return undefined;
+
+  const used = new Set<string>();
+  const toProp = findProperty(properties, MESSAGE_TO_CANDIDATES, used);
+  if (!toProp || !isStringSchema(toProp.schema, { maxAllowedLength: 254, allowMinLengthOne: true }))
+    return undefined;
+  used.add(toProp.key);
+
+  const bodyProp = findProperty(properties, MESSAGE_BODY_CANDIDATES, used);
+  if (!bodyProp) return undefined;
+  const bodyCheck = messageBodySchemaMaxLength(bodyProp.schema);
+  if (!bodyCheck.ok) return undefined;
+  used.add(bodyProp.key);
+
+  const requiredAllowed = new Set([toProp.key, bodyProp.key]);
+  const required = Array.isArray(schema.required)
+    ? schema.required.filter((item): item is string => typeof item === "string")
+    : [];
+  if (required.some((key) => !requiredAllowed.has(key))) return undefined;
+
+  const toSchema = asObject(toProp.schema);
+  const toReadOnly = toSchema?.readOnly === true || READ_ONLY_TARGET_KEY.test(toProp.key);
+  const source =
+    tool.annotations?.title?.trim().slice(0, 80) || sourceName?.trim().slice(0, 80) || "Message";
+  return {
+    kind: "message",
+    source,
+    keys: { to: toProp.key, body: bodyProp.key },
+    ...(toReadOnly ? { toReadOnly: true } : {}),
+    ...(bodyCheck.maxLength !== undefined ? { maxLength: bodyCheck.maxLength } : {}),
+  };
+}
+
 /** The ConnectorTool fields every MCP server's tool maps the same way; name, description
  * and app routing differ by caller. */
 export function mcpToolFields(
@@ -388,7 +566,10 @@ export function mcpToolFields(
   sourceName?: string,
 ): Pick<ConnectorTool, "inputSchema" | "readOnly" | "batch" | "outgoingDraft"> {
   const composio = composioMcpToolFields(tool.name, endpoint);
-  const outgoingDraft = composio.outgoingDraft ?? inferMcpEmailOutgoingDraft(tool, sourceName);
+  const outgoingDraft =
+    composio.outgoingDraft ??
+    inferMcpEmailOutgoingDraft(tool, sourceName) ??
+    inferMcpMessageOutgoingDraft(tool, sourceName);
   return {
     inputSchema: tool.inputSchema as Record<string, unknown>,
     readOnly: tool.annotations?.readOnlyHint,

@@ -109,6 +109,8 @@ export function OutgoingDraftCard({
   const Icon = isEmail ? Mail : MessageSquare;
   const inlineField = "rounded-sm border-transparent px-0 py-0 shadow-none dark:bg-transparent";
   const rowLabel = `shrink-0 text-body-sm text-muted-foreground${isEmail ? " min-w-10" : ""}`;
+  const canEditTo = open && !draft.toReadOnly;
+  const overMaxLength = draft.maxLength !== undefined && values.body.length > draft.maxLength;
   const canEditCc = Boolean(isEmail && draft.keys.cc);
   const canEditBcc = Boolean(isEmail && draft.keys.bcc);
   const ccVisible = canEditCc && (open ? showCc : shown.kind === "email" && Boolean(shown.cc));
@@ -152,14 +154,14 @@ export function OutgoingDraftCard({
           <div
             className={`flex min-w-0 items-baseline gap-3 border-b border-border pb-2${isEmail && draft.from ? " pt-2" : ""}`}
           >
-            {open ? (
+            {canEditTo ? (
               <label htmlFor={`${id}-to`} className={rowLabel}>
                 {toLabel}
               </label>
             ) : (
               <span className={rowLabel}>{toLabel}</span>
             )}
-            {open ? (
+            {canEditTo ? (
               <Textarea
                 id={`${id}-to`}
                 rows={1}
@@ -171,7 +173,11 @@ export function OutgoingDraftCard({
                 onChange={(event) => setValues({ ...values, to: event.target.value })}
               />
             ) : (
-              <p className="min-w-0 flex-1 break-all text-body">{shown.to}</p>
+              <p
+                className={`min-w-0 flex-1 break-all text-body${draft.toReadOnly ? " text-muted-foreground" : ""}`}
+              >
+                {shown.to}
+              </p>
             )}
             {open && isEmail && ((canEditCc && !showCc) || (canEditBcc && !showBcc)) ? (
               <div className="flex shrink-0 items-center gap-2">
@@ -265,6 +271,13 @@ export function OutgoingDraftCard({
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border bg-muted/30 px-5 py-3 sm:px-6">
         {open ? (
           <>
+            {draft.maxLength !== undefined ? (
+              <span
+                className={`me-auto tabular-nums text-body-sm ${overMaxLength ? "text-destructive" : "text-muted-foreground"}`}
+              >
+                {values.body.length}/{draft.maxLength}
+              </span>
+            ) : null}
             <Button
               type="button"
               variant="ghost"

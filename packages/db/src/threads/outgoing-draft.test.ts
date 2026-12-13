@@ -100,6 +100,59 @@ describe("editOutgoingDraft", () => {
     });
   });
 
+  it("enforces toReadOnly and maxLength on message drafts", () => {
+    const reviewDraft: OutgoingDraft = {
+      source: "Google Play review",
+      toReadOnly: true,
+      maxLength: 20,
+      keys: { to: "reviewKey", body: "body" },
+      values: {
+        kind: "message",
+        to: "play:com.app:rev-1",
+        body: "This initial draft is slightly too long",
+      },
+    };
+    const effect = {
+      id: "effect",
+      request: {
+        reviewKey: "play:com.app:rev-1",
+        body: "This initial draft is slightly too long",
+      },
+    };
+    expect(
+      editOutgoingDraft(
+        effect,
+        reviewDraft,
+        outgoingDraftAnswer({ kind: "message", to: "play:com.app:rev-2", body: "Thanks!" }),
+      ),
+    ).toBeUndefined();
+    expect(
+      editOutgoingDraft(
+        effect,
+        reviewDraft,
+        outgoingDraftAnswer({
+          kind: "message",
+          to: "play:com.app:rev-1",
+          body: "Still over twenty characters",
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      editOutgoingDraft(
+        effect,
+        reviewDraft,
+        outgoingDraftAnswer({
+          kind: "message",
+          to: "play:com.app:rev-1",
+          body: "Thanks for trying!",
+        }),
+      )?.request,
+    ).toEqual({
+      reviewKey: "play:com.app:rev-1",
+      body: "Thanks for trying!",
+    });
+  });
+
   it("rejects an unreviewed request, invalid destination or extra arguments", () => {
     const effect = { id: "effect", request: args };
     expect(editOutgoingDraft(effect, draft, "allow")).toBeUndefined();

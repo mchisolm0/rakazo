@@ -96,6 +96,34 @@ describe("buildApprovalAskBlock", () => {
     expect(block).toHaveProperty("detail", expect.not.stringContaining("private-name"));
   });
 
+  it("carries toReadOnly and maxLength on message drafts even when the initial draft exceeds maxLength", () => {
+    expect(
+      buildApprovalAskBlock(
+        "effect",
+        "reply_to_google_play_review",
+        { reviewKey: "play:com.app:rev-1", body: "a".repeat(360) },
+        [],
+        {
+          allowOutgoingDraft: true,
+          outgoingDraft: {
+            kind: "message",
+            source: "Google Play review",
+            keys: { to: "reviewKey", body: "body" },
+            toReadOnly: true,
+            maxLength: 350,
+          },
+        },
+      ),
+    ).toMatchObject({
+      outgoingDraft: {
+        source: "Google Play review",
+        toReadOnly: true,
+        maxLength: 350,
+        values: { kind: "message", to: "play:com.app:rev-1", body: "a".repeat(360) },
+      },
+    });
+  });
+
   it("previews a subject-only email with the recipient alias", () => {
     const outgoingDraft = {
       kind: "email" as const,

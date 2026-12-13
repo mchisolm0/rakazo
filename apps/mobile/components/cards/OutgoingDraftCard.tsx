@@ -107,6 +107,8 @@ export function OutgoingDraftCard({
   const mutedBody = [typeScale.body, { color: tokens.mutedForeground }];
   const subjectStyle = [typeScale.headline, { color: tokens.foreground }];
   const editable = Boolean(open && !busy);
+  const canEditTo = open && !draft.toReadOnly;
+  const overMaxLength = draft.maxLength !== undefined && values.body.length > draft.maxLength;
   const canEditCc = Boolean(isEmail && draft.keys.cc);
   const canEditBcc = Boolean(isEmail && draft.keys.bcc);
   const ccVisible = canEditCc && (open ? showCc : shown.kind === "email" && Boolean(shown.cc));
@@ -154,7 +156,7 @@ export function OutgoingDraftCard({
         ) : null}
         <View style={[styles.recipient, { borderBottomColor: tokens.border }]}>
           <Text style={rowLabel}>{toLabel}</Text>
-          {open ? (
+          {canEditTo ? (
             <TextInput
               accessibilityLabel={toLabel}
               keyboardType={isEmail ? "email-address" : "default"}
@@ -167,7 +169,9 @@ export function OutgoingDraftCard({
               editable={editable}
             />
           ) : (
-            <Text style={[styles.recipientValue, ...body]}>{shown.to}</Text>
+            <Text style={[styles.recipientValue, ...(draft.toReadOnly ? mutedBody : body)]}>
+              {shown.to}
+            </Text>
           )}
           {open && isEmail && ((canEditCc && !showCc) || (canEditBcc && !showBcc)) ? (
             <View style={styles.recipientToggles}>
@@ -244,6 +248,17 @@ export function OutgoingDraftCard({
       >
         {open && runId ? (
           <>
+            {draft.maxLength !== undefined ? (
+              <Text
+                style={[
+                  styles.counter,
+                  typeScale.caption,
+                  { color: overMaxLength ? tokens.destructive : tokens.mutedForeground },
+                ]}
+              >
+                {values.body.length}/{draft.maxLength}
+              </Text>
+            ) : null}
             <NativeActionButton
               label={t`Discard`}
               prominence="quiet"
@@ -323,5 +338,6 @@ const styles = StyleSheet.create({
     gap: 14,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
+  counter: { marginEnd: "auto", fontVariant: ["tabular-nums"] },
   error: { paddingHorizontal: 16, paddingBottom: 12 },
 });
