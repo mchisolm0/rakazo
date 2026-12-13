@@ -338,3 +338,77 @@ it("merges streamed changes into untouched fields without dropping local edits",
     }),
   });
 });
+
+it("locks toReadOnly message targets and blocks Send until body fits maxLength", async () => {
+  const block: Extract<MessageBlock, { kind: "ask" }> = {
+    kind: "ask",
+    text: "Google Play review",
+    approvalEffectId: "effect-1",
+    status: "pending",
+    actions: [
+      { id: "allow", label: "Send" },
+      { id: "deny", label: "Discard" },
+    ],
+    outgoingDraft: {
+      source: "Google Play review",
+      toReadOnly: true,
+      maxLength: 20,
+      keys: { to: "reviewKey", body: "body" },
+      values: {
+        kind: "message",
+        to: "play:com.sowinghope.count:rev-1",
+        body: "This draft starts over 20 chars",
+      },
+    },
+  };
+  const message = {
+    id: "msg-1",
+    runId: "run-1",
+    role: "bot",
+    blocks: [block],
+  } as unknown as ThreadMessage;
+  const client = new QueryClient();
+
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <OutgoingDraftCard block={block} message={message} target={{ botId: "bot-1" }} canAnswer />
+      </QueryClientProvider>,
+    );
+  });
+
+  expect(container.querySelector('textarea[id$="-to"]')).toBeNull();
+  expect(container.textContent).toContain("play:com.sowinghope.count:rev-1");
+  expect(container.textContent).toContain("31/20");
+
+  const getSendButton = () =>
+    Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Send",
+    ) as HTMLButtonElement;
+  expect(getSendButton().disabled).toBe(true);
+
+  const bodyField = container.querySelector(
+    'textarea[aria-label="Message"]',
+  ) as HTMLTextAreaElement;
+  await act(async () => {
+    setControlValue(bodyField, "Fixed in v1.2!");
+  });
+
+  expect(container.textContent).toContain("14/20");
+  expect(getSendButton().disabled).toBe(false);
+
+  await act(async () => {
+    getSendButton().click();
+  });
+
+  expect(rpc.threads.answer).toHaveBeenCalledWith({
+    botId: "bot-1",
+    runId: "run-1",
+    messageId: "msg-1",
+    answer: outgoingDraftAnswer({
+      kind: "message",
+      to: "play:com.sowinghope.count:rev-1",
+      body: "Fixed in v1.2!",
+    }),
+  });
+});

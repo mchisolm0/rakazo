@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { inferMcpEmailOutgoingDraft } from "./mcp-outgoing-draft.js";
+import {
+  inferMcpEmailOutgoingDraft,
+  inferMcpMessageOutgoingDraft,
+  mcpToolFields,
+} from "./mcp-outgoing-draft.js";
 
 describe("inferMcpEmailOutgoingDraft", () => {
   it("infers an array-based email draft from a JMAP-style MCP tool", () => {
@@ -224,6 +228,118 @@ describe("inferMcpEmailOutgoingDraft", () => {
             subject: { type: "string" },
             body: { type: "string" },
           },
+        },
+      }),
+    ).toBeUndefined();
+  });
+
+  it("infers message drafts for reply MCP tools with read-only targets and maxLength caps", () => {
+    expect(
+      mcpToolFields(
+        {
+          name: "reply_to_google_play_review",
+          annotations: { title: "Google Play review" },
+          inputSchema: {
+            type: "object",
+            properties: {
+              reviewKey: { type: "string", minLength: 1, readOnly: true },
+              body: { type: "string", minLength: 1, maxLength: 350 },
+            },
+            required: ["reviewKey", "body"],
+          },
+        },
+        "https://apollo-cloud.example.test/mcp",
+        "Apollo Reviews",
+      ).outgoingDraft,
+    ).toEqual({
+      kind: "message",
+      source: "Google Play review",
+      keys: { to: "reviewKey", body: "body" },
+      toReadOnly: true,
+      maxLength: 350,
+    });
+
+    expect(
+      inferMcpMessageOutgoingDraft(
+        {
+          name: "reply_to_player_feedback",
+          annotations: { title: "Scryve feedback" },
+          inputSchema: {
+            type: "object",
+            properties: {
+              requestId: { type: "string", minLength: 1 },
+              text: { type: "string", minLength: 1, maxLength: 4000 },
+            },
+            required: ["requestId", "text"],
+          },
+        },
+        "Scryve",
+      ),
+    ).toEqual({
+      kind: "message",
+      source: "Scryve feedback",
+      keys: { to: "requestId", body: "text" },
+      toReadOnly: true,
+      maxLength: 4000,
+    });
+
+    expect(
+      inferMcpMessageOutgoingDraft(
+        {
+          name: "send_message",
+          inputSchema: {
+            type: "object",
+            properties: {
+              channel: { type: "string" },
+              message: { type: "string" },
+            },
+            required: ["channel", "message"],
+          },
+        },
+        "Chat",
+      ),
+    ).toEqual({
+      kind: "message",
+      source: "Chat",
+      keys: { to: "channel", body: "message" },
+    });
+  });
+
+  it("skips message draft inference for read-only tools, excluded names, and extra required fields", () => {
+    expect(
+      inferMcpMessageOutgoingDraft({
+        name: "reply_to_review",
+        annotations: { readOnlyHint: true },
+        inputSchema: {
+          type: "object",
+          properties: { reviewId: { type: "string" }, body: { type: "string" } },
+          required: ["reviewId", "body"],
+        },
+      }),
+    ).toBeUndefined();
+
+    expect(
+      inferMcpMessageOutgoingDraft({
+        name: "batch_reply_reviews",
+        inputSchema: {
+          type: "object",
+          properties: { reviewId: { type: "string" }, body: { type: "string" } },
+          required: ["reviewId", "body"],
+        },
+      }),
+    ).toBeUndefined();
+
+    expect(
+      inferMcpMessageOutgoingDraft({
+        name: "reply_to_review",
+        inputSchema: {
+          type: "object",
+          properties: {
+            reviewId: { type: "string" },
+            body: { type: "string" },
+            locale: { type: "string" },
+          },
+          required: ["reviewId", "body", "locale"],
         },
       }),
     ).toBeUndefined();

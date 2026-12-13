@@ -645,7 +645,13 @@ function previewOutgoingDraft(
       )
     )
       return undefined;
-    return OutgoingDraft.safeParse({ source, keys, values }).data;
+    return OutgoingDraft.safeParse({
+      source,
+      ...(descriptor.toReadOnly ? { toReadOnly: true } : {}),
+      ...(descriptor.maxLength !== undefined ? { maxLength: descriptor.maxLength } : {}),
+      keys,
+      values,
+    }).data;
   }
 
   const to = extractEmailRecipients(args[keys.to], descriptor.formats?.to ?? "single", true);

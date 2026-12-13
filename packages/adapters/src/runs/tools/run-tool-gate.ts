@@ -614,7 +614,7 @@ export async function gateToolCall(
     outgoingDraft: connectorTool?.outgoingDraft,
     allowOutgoingDraft:
       Boolean(connectorTool?.outgoingDraft || connectorTool?.batch?.outgoingDrafts) &&
-      ctx.source.ownerStartedRun &&
+      (ctx.source.ownerStartedRun || run.trigger === "webhook") &&
       !ctx.source.messagingChannelRun &&
       !ctx.thread.groupId,
   };
