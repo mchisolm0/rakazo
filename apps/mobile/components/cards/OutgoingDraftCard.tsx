@@ -262,6 +262,7 @@ export function OutgoingDraftCard({
             <NativeActionButton
               label={t`Discard`}
               prominence="quiet"
+              style={styles.action}
               disabled={busy}
               onPress={() => answer.run({ runId, answer: "deny" })}
             />
@@ -269,6 +270,7 @@ export function OutgoingDraftCard({
               <NativeActionButton
                 label={t`Save draft`}
                 prominence="secondary"
+                style={styles.action}
                 busy={saveDraft.pending}
                 disabled={busy || !validValues}
                 onPress={() => {
@@ -278,6 +280,8 @@ export function OutgoingDraftCard({
             ) : null}
             <NativeActionButton
               label={t`Send`}
+              fill={false}
+              style={styles.action}
               busy={answer.pending && answer.input?.answer !== "deny"}
               disabled={busy || !validValues}
               onPress={() => {
@@ -338,6 +342,7 @@ const styles = StyleSheet.create({
     gap: 14,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
+  action: { alignSelf: "center" },
   counter: { marginEnd: "auto", fontVariant: ["tabular-nums"] },
   error: { paddingHorizontal: 16, paddingBottom: 12 },
 });
