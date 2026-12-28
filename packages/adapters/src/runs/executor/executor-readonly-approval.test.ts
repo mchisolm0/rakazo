@@ -1196,6 +1196,36 @@ describe("personal check-in", () => {
   });
 });
 
+it("holds a webhook run's reply for the owner, whatever rule or mode would send it", async () => {
+  const name = "demo_reply_to_feedback";
+  const f = fixture({
+    name,
+    readOnly: false,
+    trigger: "webhook",
+    skipApprovals: true,
+    rules: [{ effect: "always_allow", matchKind: "tool", matchValue: name }],
+    outgoingDraft: {
+      kind: "message",
+      source: "Scryve feedback",
+      keys: { to: "to", body: "body" },
+      lockedRecipient: true,
+    },
+  });
+  const args = { to: "feedback-1", body: "Thanks!" };
+  f.setCalls([{ name, args, executionId: "reply" }]);
+  await f.run();
+  expect(f.execute).not.toHaveBeenCalled();
+  expect(f.pauseRunForInput).toHaveBeenCalledWith(
+    expect.objectContaining({
+      blocks: [
+        expect.objectContaining({
+          outgoingDraft: expect.objectContaining({ values: expect.objectContaining(args) }),
+        }),
+      ],
+    }),
+  );
+});
+
 it("offers and runs a direct installed tool named like a built-in under its prefix", async () => {
   const route = { connectorId: "installed", resourceId: "resource-1", toolName: "read_email" };
   const f = fixture({ name: "read_email", route, skipApprovals: true });

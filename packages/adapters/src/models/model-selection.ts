@@ -43,7 +43,7 @@ import {
   providerLiveListsModel,
   readOnce,
 } from "../runtime/pi/models/pi-live-catalog.js";
-import { LOCAL_PROVIDER_ID, localModelIds } from "../runtime/pi/models/pi-local-provider-id.js";
+import { LOCAL_PROVIDER_ID } from "../runtime/pi/models/pi-local-provider-id.js";
 import type { PiCatalogEntry } from "../runtime/pi/models/pi-models.js";
 import {
   creditsCanPriceModel,
@@ -53,7 +53,19 @@ import {
 } from "../runtime/pi/models/pi-models.js";
 import { CHATGPT_OAUTH_PROVIDER } from "../runtime/pi/models/pi-oauth.js";
 import { OPENAI_COMPATIBLE_PROVIDER_ID } from "../runtime/pi/models/pi-openai-compatible-provider.js";
-import { isRunnableLocalModel, resolveDeploymentModel } from "./deployment-model.js";
+import { resolveDeploymentModel } from "./deployment-model.js";
+import {
+  localModelChoiceError,
+  PINNED_PROVIDER_NOT_CONNECTED,
+  UNKNOWN_PROVIDER_MODEL,
+} from "./pinned-model.js";
+
+export {
+  PINNED_PROVIDER_NOT_CONNECTED,
+  pinnedModelCredentialError,
+  UNKNOWN_PROVIDER_MODEL,
+} from "./pinned-model.js";
+
 import {
   assertAllowedOpenAiCompatibleUrl,
   assertHttpsForKeyedOpenAiCompatibleUrl,
@@ -207,8 +219,6 @@ export function subscriptionSignInChoice(
 }
 
 /** A run pinned to a provider the user has no connection for. */
-export const PINNED_PROVIDER_NOT_CONNECTED = "Connect that model provider first";
-export const UNKNOWN_PROVIDER_MODEL = "Unknown model for that provider";
 
 export class UnavailableModelForAuthError extends Error {
   constructor(message = UNAVAILABLE_MODEL_FOR_AUTH_MESSAGE) {
@@ -858,14 +868,6 @@ export type BotModelChangeResult =
   | { ok: true; provider: string | null; model: string | null; thinkingLevel: string | null }
   | { ok: false; error: string };
 
-/** Why a keyless choice on the operator's local server cannot run, or undefined when it can. */
-function localModelChoiceError(provider: string, modelId: string): string | undefined {
-  if (isRunnableLocalModel(provider, modelId)) return undefined;
-  return isRunnableLocalModel(provider, localModelIds()[0])
-    ? UNKNOWN_PROVIDER_MODEL
-    : PINNED_PROVIDER_NOT_CONNECTED;
-}
-
 /**
  * The rules for changing a bot's model and thinking level. `provider` and `model`
  * are the values the bot will have; `current` is what it has now. Settings resend
@@ -1296,35 +1298,6 @@ export function inboundRoutineModelPin(routines: readonly ModelChoice[]) {
       (pin.thinkingLevel ?? null) === (first.thinkingLevel ?? null),
   );
   return agreed ? first : {};
-}
-
-/** Why a pinned model cannot run on the credential that was found for it. */
-export function pinnedModelCredentialError(
-  choice: ModelChoice,
-  credential: { defaultModel: string | null } | null,
-): string | undefined {
-  if (!choice.modelProvider || !usableModelId(choice.modelId)) return undefined;
-  if (choice.modelProvider === LOCAL_PROVIDER_ID) {
-    return localModelChoiceError(choice.modelProvider, usableModelId(choice.modelId)!);
-  }
-  if (!credential) return PINNED_PROVIDER_NOT_CONNECTED;
-  // The enabled list lives in the secret, so the run path checks openai-compatible and CLI ids.
-  if (
-    choice.modelProvider === OPENAI_COMPATIBLE_PROVIDER_ID ||
-    connectablePersonalCli(choice.modelProvider)
-  ) {
-    return undefined;
-  }
-  const modelId = usableModelId(choice.modelId);
-  if (
-    modelId &&
-    !isCatalogModelChoice(choice.modelProvider, modelId) &&
-    !liveCatalogEntry(choice.modelProvider, modelId) &&
-    credential.defaultModel !== modelId
-  ) {
-    return UNKNOWN_PROVIDER_MODEL;
-  }
-  return undefined;
 }
 
 /**

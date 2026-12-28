@@ -26,7 +26,7 @@ export function webhookPostSchema(linkSchemes: readonly string[]) {
   });
 }
 
-export type WebhookPost = z.infer<ReturnType<typeof webhookPostSchema>>;
+type WebhookPost = z.infer<ReturnType<typeof webhookPostSchema>>;
 
 /** Posts into the bot's chat and tells its Space as a reply would. */
 export async function postWebhookMessage(

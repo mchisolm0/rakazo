@@ -731,9 +731,7 @@ export function accountRoutes(ctx: RouterContext) {
       status: authed.voice.status.handler(async ({ context, input }) => {
         return effectiveVoiceStatus(deps, context.actor, input?.scope);
       }),
-      words: authed.voice.words.handler(async ({ context }) => ({
-        words: await dictationWords(deps.prisma, context.actor),
-      })),
+      words: authed.voice.words.handler(({ context: c }) => dictationWords(deps.prisma, c.actor)),
       credentials: authed.voice.credentials.handler(async ({ context, input }) => {
         const target = await voicePreferenceTarget(deps.prisma, context.actor, input?.scope);
         const [rows, preferences] = await Promise.all([
@@ -960,9 +958,7 @@ async function loadAutoReviewSettings(deps: RouterDeps, actor: Actor, scope?: Se
   );
   const checkerAvailable =
     connections.some(Boolean) ||
-    memberChoices.some(
-      (choice) => !choice.credentialId && isRunnableLocalModel(choice.provider, choice.modelId),
-    ) ||
+    memberChoices.some((c) => !c.credentialId && isRunnableLocalModel(c.provider, c.modelId)) ||
     (
       await Promise.all(
         memberChoices.map((choice) =>

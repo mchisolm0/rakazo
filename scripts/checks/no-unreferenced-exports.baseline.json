@@ -264,7 +264,6 @@
   "packages/adapters/src/providers/billing/stripe/stripe-emulator.ts:StripeCheckoutSession",
   "packages/adapters/src/providers/billing/stripe/stripe-emulator.ts:StripeInvoice",
   "packages/adapters/src/providers/billing/stripe/stripe-emulator.ts:StripeSubscriptionRecord",
-  "packages/adapters/src/providers/cli-model/claude-code/cli.ts:CLAUDE_CODE_COMMAND",
   "packages/adapters/src/providers/cli-model/claude-code/cli.ts:CLAUDE_CODE_MIN_VERSION",
   "packages/adapters/src/providers/cli-model/claude-code/stream.ts:claudeCodeFrames",
   "packages/adapters/src/providers/cloud-agent/cursor/cursor-cloud-agent.ts:CursorCloudAgentOptions",

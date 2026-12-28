@@ -342,6 +342,46 @@ describeBreakdown("usage.breakdown", () => {
     expect(names(elsewhere)).toEqual(["Elsewhere"]);
   }, 150000);
 
+  it("estimates calls that recorded no cost at list price, and marks the figures", async () => {
+    const cookie = await signup(app, `usage-list-price-${stamp}@rakazo.test`, "List price");
+    const { id: botId } = await rpc<{ id: string }>(app, cookie, "bots/create", {
+      name: "Subscriber",
+      title: "",
+      description: "",
+      instructions: "",
+      notifyOnFinish: false,
+    });
+    const { spaceId, userId } = await prisma.thread.findFirstOrThrow({ where: { botId } });
+    const model = "claude-sonnet-5-5";
+    const call = { spaceId, userId, botId, model, fundingSource: "customer" };
+    const tokens = { inputTokens: 1_000_000, outputTokens: 0, totalTokens: 1_000_000 };
+    await prisma.usageRecord.createMany({
+      data: [
+        { ...call, ...tokens, provider: "claude-code", billing: "subscription" },
+        { ...call, ...tokens, provider: "anthropic", billing: "api_key", costUsd: 1 },
+      ],
+    });
+    const { modelListCost } = await import("@rakazo/adapters");
+    const list = modelListCost({
+      provider: "claude-code",
+      model,
+      calls: 1,
+      counted: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      tokens: { ...tokens, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    })!.usd;
+    expect(list).toBeGreaterThan(0);
+
+    const breakdown = await rpc<UsageBreakdown>(app, cookie, "usage/breakdown", { range: "today" });
+    const summary = await rpc<UsageSummary>(app, cookie, "usage/summary", {});
+    for (const totals of [breakdown.totals, breakdown.overTime[0]!, summary]) {
+      expect(totals.costUsd).toBeCloseTo(1 + list);
+      expect(totals.costEstimated).toBe(true);
+    }
+    const paid = breakdown.models.find((row) => row.provider === "anthropic")!;
+    expect(paid.costUsd).toBeCloseTo(1);
+    expect(paid.costEstimated).toBeUndefined();
+  });
+
   it("splits usage by the routine that started each run", async () => {
     const cookie = await signup(app, `usage-breakdown-routine-${stamp}@rakazo.test`, "Routines");
     const bot = await rpc<{ id: string }>(app, cookie, "bots/create", {

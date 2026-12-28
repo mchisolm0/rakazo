@@ -223,7 +223,9 @@ describe("server image publish workflow", () => {
 
   it("keeps pull requests read-only and external actions pinned to a commit", () => {
     const validate = workflow.jobs.validate;
-    expect(validate.if).toBe("github.event_name == 'pull_request'");
+    expect(validate.if).toBe(
+      "github.event_name == 'pull_request' && !github.event.repository.fork",
+    );
     expect(validate.permissions).toEqual({ contents: "read" });
     expect(workflow.jobs.publish.if).toContain("github.event_name != 'pull_request'");
     const build = validate.steps.find((step) => step.uses?.startsWith("docker/build-push-action@"));

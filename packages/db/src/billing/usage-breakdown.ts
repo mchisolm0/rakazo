@@ -49,7 +49,7 @@ export type UnpricedUsage = {
   tokens: Record<UsageTokenBucket, number | null>;
 };
 /** What calls would cost at list price, and whether every count it charges for was reported. */
-export type ListPrice = (usage: UnpricedUsage) => { usd: number; complete: boolean } | null;
+type ListPrice = (usage: UnpricedUsage) => { usd: number; complete: boolean } | null;
 
 /** Adds the list price of calls without a cost of their own, such as ones a subscription covers. */
 export function withListCost(

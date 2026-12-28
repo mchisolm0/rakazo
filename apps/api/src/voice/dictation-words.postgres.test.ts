@@ -86,7 +86,7 @@ describePostgres("dictation words (PostgreSQL)", () => {
     await botChat(me.spaceId, other.userId, "Bob", "See https://example.com/them/secret/pull/2");
     await botChat(other.spaceId, other.userId, "Cy", "See https://example.com/them/private/pull/3");
 
-    const words = await dictationWords(prisma, {
+    const { words } = await dictationWords(prisma, {
       userId: me.userId,
       spaceId: me.spaceId,
     } as Actor);

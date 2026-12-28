@@ -49,7 +49,7 @@ export function repositoryNames(texts: readonly string[]): string[] {
  * Names the phone's recognizer should listen for when this member dictates: their own bots, the
  * people in their Spaces, and the repositories their own chats keep linking to.
  */
-export function dictationWords(prisma: PrismaClient, actor: Actor): Promise<string[]> {
+export function dictationWords(prisma: PrismaClient, actor: Actor): Promise<{ words: string[] }> {
   return runAsSystem("dictation words from the member's Spaces", async () => {
     const organizationId = await homeOrganizationId(prisma, actor);
     const memberships = await prisma.spaceMember.findMany({
@@ -94,6 +94,6 @@ export function dictationWords(prisma: PrismaClient, actor: Actor): Promise<stri
       const key = word.toLowerCase();
       if (!words.has(key)) words.set(key, word);
     }
-    return [...words.values()].slice(0, MAX_WORDS);
+    return { words: [...words.values()].slice(0, MAX_WORDS) };
   });
 }

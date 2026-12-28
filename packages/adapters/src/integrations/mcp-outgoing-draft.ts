@@ -31,7 +31,7 @@ const CHAT_TO_KEYS = ["channel_id", "channelId", "channel"];
 const CHAT_BODY_KEYS = ["text", "message", "body", "content"];
 const CHAT_PRESERVED_KEYS = ["thread_ts", "threadTs"];
 
-const REPLY_TOOL_PATTERN = /^(?:reply|(?:send|post)_(?:.*_)?(?:reply|message|comment))(?:_|$)/;
+const REPLY_TOOL_PATTERN = /^(?:reply|(?:send|post)_(?:.*_)?(?:reply|comment))(?:_|$)/;
 const NOT_ONE_REPLY_PATTERN =
   /(?:^|_)(?:batch|bulk|campaign|invite|mime|otp|raw|reset|template|test|verification|verify|webhook)(?:_|$)/;
 const REPLY_TO_KEYS = [
