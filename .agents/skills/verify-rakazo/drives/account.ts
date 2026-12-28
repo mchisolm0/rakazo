@@ -1,9 +1,9 @@
-// A new person signs up through the form, lands in Chief, logs out, and signs back in.
+// A new person signs up through the form, lands in Rakazo, logs out, and signs back in.
 export default async function ({ page, expect, capture, signUp }) {
   const { email, password } = await signUp();
   await page.waitForURL(/\/(onboarding|app)/);
   const integrations = page.getByRole("heading", { name: "Server integrations", exact: true });
-  const composer = page.getByPlaceholder("Message Chief");
+  const composer = page.getByPlaceholder("Message Rakazo");
   await expect(integrations.or(composer)).toBeVisible({ timeout: 30_000 });
   if (await integrations.isVisible()) {
     await capture("integrations-step");

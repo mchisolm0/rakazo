@@ -51,7 +51,7 @@ A drive script default-exports one async function that receives a `Drive` (the t
 ```ts
 export default async function ({ page, expect, capture, signIn }) {
   await signIn(); // the seeded account, then /app
-  await page.getByPlaceholder("Message Chief").fill("hello");
+  await page.getByPlaceholder("Message Rakazo").fill("hello");
   await page.keyboard.press("Enter");
   await expect(page.getByText("done. i handled: hello")).toBeVisible({ timeout: 30_000 });
   await capture("replied");

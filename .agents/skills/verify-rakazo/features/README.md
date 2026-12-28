@@ -5,14 +5,14 @@ The maintained source for verifying what a person does in the Rakazo web app. Re
 ## Baseline preconditions
 
 - A run started with `pnpm verify:stack up` and a passing `pnpm verify:stack doctor`.
-- The seeded account `verify@rakazo.test` exists. It starts with no bots; its first sign-in creates Chief in the `Personal` Space.
+- The seeded account `verify@rakazo.test` exists. It starts with no bots; its first sign-in creates Rakazo in the `Personal` Space.
 - The scripted model and fake computers are on. No real provider is reachable.
 - Never drive a stack this run did not start.
 
 ## Driving conventions
 
 - Run every recipe with `pnpm verify:stack drive <script>`; it records a trace and a final capture even on failure.
-- Prefer placeholders, roles, and accessible names (`Message Chief`, `Create space`) and `data-testid` (`create-menu-trigger`) over CSS and position.
+- Prefer placeholders, roles, and accessible names (`Message Rakazo`, `Create space`) and `data-testid` (`create-menu-trigger`) over CSS and position.
 - Drives share the seeded account, so its bots and Spaces pile up across drives. Use `signUp()` when a recipe needs a clean account, and give anything you create a unique name.
 - Wait for the element that proves the state, never a fixed sleep.
 
@@ -29,7 +29,7 @@ Each feature file has an H1, one paragraph on the user-visible behavior, and exa
 
 ## Features
 
-- [Account](./account.md): sign up through the form, first-run onboarding into Chief, log out, sign back in.
+- [Account](./account.md): sign up through the form, first-run onboarding into Rakazo, log out, sign back in.
 - [Chat](./chat.md): send a bot a message, see the reply stream in, and find both after a reload.
 - [Bots](./bots.md): create a bot from the create menu or the command menu.
 - [Spaces](./spaces.md): create a Space from the create menu or the command menu, and rename it in its settings.
