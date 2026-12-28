@@ -591,11 +591,7 @@ export class McpConnector implements ConnectorProvider {
             .map((tool) => ({
               name: `mcp__${assignment.server.slug}__${tool.name}`,
               description: tool.description ?? tool.name,
-              ...mcpToolFields(
-                tool,
-                server.transport === "stdio" ? undefined : server.endpoint,
-                server.name,
-              ),
+              ...mcpToolFields(tool, server.transport === "stdio" ? undefined : server.endpoint),
               ...mcpContinuationApproval(tool.name),
               route: {
                 connectorId: "mcp",

@@ -359,25 +359,10 @@ export interface ConnectorTool {
   appResourceUri?: string;
 }
 
-export type OutgoingDraftRecipientFormat = "single" | "comma" | "array" | "string_or_array";
-
 export interface OutgoingDraftDescriptor {
   kind: "email" | "message";
   source: string;
-  keys: {
-    to: string;
-    extraTo?: string;
-    body: string;
-    subject?: string;
-    from?: string;
-    cc?: string;
-    bcc?: string;
-  };
-  formats?: {
-    to?: OutgoingDraftRecipientFormat;
-    cc?: OutgoingDraftRecipientFormat;
-    bcc?: OutgoingDraftRecipientFormat;
-  };
+  keys: { to: string; body: string; subject?: string };
   defaults?: Record<string, string | boolean>;
   recipientAlias?: string;
 }
