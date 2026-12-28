@@ -73,7 +73,7 @@ export function updateModelImageCapabilities(
 
 let catalogModelsCache: Models | undefined;
 
-export function catalogModels(): Models {
+function catalogModels(): Models {
   // Same catalog the runtime calls, including configured compatible providers.
   catalogModelsCache ??= registerOpenAiCompatibleCatalog(
     registerLocalProvider(applyPiModelCompatibility(builtinModels())),

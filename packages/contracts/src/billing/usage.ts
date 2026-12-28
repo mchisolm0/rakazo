@@ -30,49 +30,18 @@ export const UsageRecordSchema = z.object({
 
 export type UsageRecord = z.infer<typeof UsageRecordSchema>;
 
-export const UsageTotalFieldSchema = z.enum([
-  "inputTokens",
-  "outputTokens",
-  "totalTokens",
-  "costUsd",
-  "apiCostUsd",
-]);
-export type UsageTotalField = z.infer<typeof UsageTotalFieldSchema>;
-
-/**
- * Each token and cost total sums the calls that report that figure, and is null when none do.
- * `incomplete` names the totals that leave out calls without one, so they read as a floor.
- */
+/** Token and cost totals are null when any counted call lacks that figure. */
 const UsageTotalsSchema = z.object({
   inputTokens: z.number().nullable(),
   outputTokens: z.number().nullable(),
   totalTokens: z.number().nullable().optional(),
   costUsd: z.number().nullable().optional(),
   modelCalls: z.number().optional(),
-  incomplete: z.array(UsageTotalFieldSchema).optional(),
 });
-/**
- * The cost at list API prices: each call's own cost, or for a call without one (such as one a
- * subscription covers) its tokens at the model's list price. Null when neither is known.
- */
-const ApiCost = {
-  apiCostUsd: z.number().nullable(),
-  /** List prices make up part of it, so it is an estimate. */
-  apiCostEstimated: z.boolean(),
-};
-// Optional on the summary: servers from before it send only the real cost.
-const OptionalApiCost = z.object(ApiCost).partial().shape;
 export const UsageSummarySchema = UsageTotalsSchema.extend({
-  ...OptionalApiCost,
   runs: z.number(),
   models: z
-    .array(
-      UsageTotalsSchema.required().extend({
-        ...OptionalApiCost,
-        provider: z.string(),
-        model: z.string(),
-      }),
-    )
+    .array(UsageTotalsSchema.required().extend({ provider: z.string(), model: z.string() }))
     .optional(),
 });
 export type UsageSummary = z.infer<typeof UsageSummarySchema>;
@@ -92,7 +61,6 @@ export const UsageBreakdownInputSchema = z.object({
 export type UsageBreakdownInput = z.infer<typeof UsageBreakdownInputSchema>;
 
 export const UsageBreakdownModelSchema = UsageTotalsSchema.required().extend({
-  ...ApiCost,
   provider: z.string(),
   model: z.string(),
   /** Input read from the provider's cache, which `inputTokens` leaves out; null when any call lacks the figure. */
@@ -101,7 +69,6 @@ export const UsageBreakdownModelSchema = UsageTotalsSchema.required().extend({
 export type UsageBreakdownModel = z.infer<typeof UsageBreakdownModelSchema>;
 
 export const UsageBreakdownPointSchema = UsageTotalsSchema.required().extend({
-  ...ApiCost,
   /** The bucket's first day in the member's timezone, YYYY-MM-DD. */
   date: z.string(),
 });
@@ -118,7 +85,6 @@ export const UsageBreakdownBotSchema = z.object({
   totalTokens: z.number().nullable(),
   costUsd: z.number().nullable(),
   modelCalls: z.number(),
-  incomplete: z.array(UsageTotalFieldSchema),
 });
 export type UsageBreakdownBot = z.infer<typeof UsageBreakdownBotSchema>;
 
@@ -141,7 +107,11 @@ export const UsageBreakdownSchema = z.object({
   bots: z.array(UsageBreakdownBotSchema),
   /** Every model used in the range, for the model selector. */
   modelOptions: z.array(z.object({ provider: z.string(), model: z.string() })),
-  totals: UsageTotalsSchema.required().extend({ ...ApiCost, runs: z.number() }),
+  totals: UsageTotalsSchema.required().extend({
+    runs: z.number(),
+    /** The token total adds up only the calls that reported a count; some did not. */
+    tokensPartial: z.boolean().optional(),
+  }),
   models: z.array(UsageBreakdownModelSchema),
   /** The selection split by the routine that started each run, largest first. */
   routines: z.array(UsageBreakdownRoutineSchema),

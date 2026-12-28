@@ -58,6 +58,4 @@ A shell on the mini is worth more than anything else here, so the trust is narro
 
 - `RAKAZO_CLAUDE_CODE_COMMAND`: path to `claude`, since the desktop server's PATH has only the
   system directories.
-- `RAKAZO_CLAUDE_CODE_MODELS`: extra Claude Code model ids to offer beside `PI_DEFAULT_MODEL`.
 - `RAKAZO_EXTRA_AUTH_ORIGINS`: also accepted as MCP sign-in callback origins.
-- `RAKAZO_TOOL_ACTIVATION=direct`: lets loaded tools be called by name (from PR #1).

@@ -441,12 +441,10 @@ export function streamClaudeCode(
           config,
           JSON.stringify({
             mcpServers: {
-              // On desktop the server runs inside Electron, whose binary acts as Node only when asked.
               [TOOL_SERVER]: {
                 type: "stdio",
                 command: process.execPath,
                 args: [server, manifestFile],
-                env: { ELECTRON_RUN_AS_NODE: "1" },
               },
             },
           }),

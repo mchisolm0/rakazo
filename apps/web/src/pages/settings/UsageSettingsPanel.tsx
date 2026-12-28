@@ -1,12 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type {
-  ModelCatalogEntry,
-  UsageBreakdownBot,
-  UsageBreakdownModel,
-  UsageDateRange,
-  UsageTotalField,
-} from "@rakazo/contracts";
-import { floorCents } from "@rakazo/core";
+import type { ModelCatalogEntry, UsageBreakdownBot, UsageDateRange } from "@rakazo/contracts";
 import {
   Field,
   FieldLabel,
@@ -32,10 +25,6 @@ import { useEffect, useMemo, useState } from "react";
 import { useOwnSpaces } from "../../components/integrations/space-availability";
 import { useSpaceQueries } from "../../lib/query/query";
 import { usageModelKey, usageModelLabels } from "./usage-model-labels";
-
-type Totals = Partial<Record<UsageTotalField, number | null>> &
-  Partial<Pick<UsageBreakdownModel, "apiCostEstimated">> &
-  Pick<UsageBreakdownModel, "incomplete">;
 
 export function UsageSettingsPanel({ panelRef }: { panelRef?: RefObject<HTMLDivElement | null> }) {
   const { t, i18n } = useLingui();
@@ -91,24 +80,8 @@ export function UsageSettingsPanel({ panelRef }: { panelRef?: RefObject<HTMLDivE
   const count = new Intl.NumberFormat(i18n.locale);
   const usd = new Intl.NumberFormat(i18n.locale, { style: "currency", currency: "USD" });
   const number = (value: number | null | undefined) => (value == null ? "—" : count.format(value));
-  // A total that leaves out calls without the figure reads as a floor. An API rolled back
-  // behind this page sends no `incomplete`, so it reads as complete.
-  const total = (totals: Totals | undefined, field: UsageTotalField) => {
-    const value = totals?.[field];
-    if (value == null) return "—";
-    if (field !== "costUsd" && field !== "apiCostUsd") {
-      const text = count.format(value);
-      return totals?.incomplete?.includes(field) ? `${text}+` : text;
-    }
-    // A floor rounds down, so it never claims more than the calls that report a cost.
-    if (totals?.incomplete?.includes(field)) return `${usd.format(floorCents(value))}+`;
-    return value > 0 && value < 0.01 ? `<${usd.format(0.01)}` : usd.format(value);
-  };
-  // Calls without a cost of their own (a subscription's) are priced at list rates, so it's approximate.
-  const apiCost = (totals: Totals | undefined) => {
-    const text = total(totals, "apiCostUsd");
-    return totals?.apiCostEstimated ? `≈${text}` : text;
-  };
+  const cost = (value: number | null | undefined) =>
+    value == null ? "—" : value > 0 && value < 0.01 ? `<${usd.format(0.01)}` : usd.format(value);
 
   const ranges: { id: UsageDateRange; label: string }[] = [
     { id: "today", label: t`Today` },
@@ -240,8 +213,11 @@ export function UsageSettingsPanel({ panelRef }: { panelRef?: RefObject<HTMLDivE
       <dl className="grid grid-cols-3 gap-3">
         {[
           { label: t`Runs`, value: number(totals?.runs) },
-          { label: t`Tokens`, value: total(totals, "totalTokens") },
-          { label: t`Cost`, value: apiCost(totals) },
+          {
+            label: t`Tokens`,
+            value: `${number(totals?.totalTokens)}${totals?.tokensPartial ? "+" : ""}`,
+          },
+          { label: t`Cost`, value: cost(totals?.costUsd) },
         ].map((stat) => (
           <div key={stat.label} className="rounded-xl border border-border px-4 py-3">
             <dt className="text-body-sm text-muted-foreground">{stat.label}</dt>
@@ -266,7 +242,7 @@ export function UsageSettingsPanel({ panelRef }: { panelRef?: RefObject<HTMLDivE
                 : value === 0
                   ? 0
                   : Math.max(4, Math.round((value / maxTokens) * 100));
-              const label = t`${dayLabel(point.date)}: ${total(point, "totalTokens")} tokens, ${apiCost(point)}`;
+              const label = t`${dayLabel(point.date)}: ${number(point.totalTokens)} tokens, ${cost(point.costUsd)}`;
               return (
                 <Tooltip key={point.date}>
                   <TooltipTrigger
@@ -347,15 +323,15 @@ export function UsageSettingsPanel({ panelRef }: { panelRef?: RefObject<HTMLDivE
                       {number(row.modelCalls)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {total(row, "inputTokens")}
+                      {number(row.inputTokens)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {number(row.cachedTokens)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {total(row, "outputTokens")}
+                      {number(row.outputTokens)}
                     </TableCell>
-                    <TableCell className="text-right tabular-nums">{apiCost(row)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{cost(row.costUsd)}</TableCell>
                   </TableRow>
                 );
               })}
@@ -408,9 +384,9 @@ export function UsageSettingsPanel({ panelRef }: { panelRef?: RefObject<HTMLDivE
                   </TableCell>
                   <TableCell className="text-right tabular-nums">{number(row.runs)}</TableCell>
                   <TableCell className="text-right tabular-nums">
-                    {total(row, "totalTokens")}
+                    {number(row.totalTokens)}
                   </TableCell>
-                  <TableCell className="text-right tabular-nums">{total(row, "costUsd")}</TableCell>
+                  <TableCell className="text-right tabular-nums">{cost(row.costUsd)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>

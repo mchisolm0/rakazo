@@ -41,10 +41,7 @@ const summary = {
   outputTokens: 86_000,
   totalTokens: 996_000,
   costUsd: 4.2,
-  apiCostUsd: 4.2,
-  apiCostEstimated: false,
   modelCalls: 180,
-  incomplete: [],
   models: [
     {
       provider: "subscription",
@@ -53,10 +50,7 @@ const summary = {
       outputTokens: 86_000,
       totalTokens: 996_000,
       costUsd: 4.2,
-      apiCostUsd: 4.2,
-      apiCostEstimated: false,
       modelCalls: 180,
-      incomplete: [],
     },
   ],
 };
@@ -74,7 +68,6 @@ const breakdown = {
       totalTokens: 996_000,
       costUsd: 4.2,
       modelCalls: 180,
-      incomplete: [],
     },
   ],
   modelOptions: [
@@ -88,10 +81,7 @@ const breakdown = {
     outputTokens: 86_000,
     totalTokens: 996_000,
     costUsd: 4.44,
-    apiCostUsd: 4.44,
-    apiCostEstimated: false,
     modelCalls: 186,
-    incomplete: [],
   },
   models: [
     ...summary.models.map((model) => ({
@@ -100,7 +90,6 @@ const breakdown = {
       outputTokens: model.outputTokens - 2,
       totalTokens: model.totalTokens - 12,
       costUsd: model.costUsd - 0.001,
-      apiCostUsd: model.apiCostUsd - 0.001,
       modelCalls: model.modelCalls - 1,
       cachedTokens: 0,
     })),
@@ -112,10 +101,7 @@ const breakdown = {
       outputTokens: null,
       totalTokens: null,
       costUsd: 0.24,
-      apiCostUsd: 0.24,
-      apiCostEstimated: false,
       modelCalls: 6,
-      incomplete: [],
       cachedTokens: null,
     },
     {
@@ -125,10 +111,7 @@ const breakdown = {
       outputTokens: 2,
       totalTokens: 12,
       costUsd: 0.001,
-      apiCostUsd: 0.001,
-      apiCostEstimated: false,
       modelCalls: 1,
-      incomplete: [],
       cachedTokens: 0,
     },
   ],
@@ -143,7 +126,6 @@ const breakdown = {
       totalTokens: 760_000,
       costUsd: 3.2,
       modelCalls: 140,
-      incomplete: [],
     },
     {
       id: null,
@@ -155,7 +137,6 @@ const breakdown = {
       totalTokens: 236_000,
       costUsd: 1.24,
       modelCalls: 46,
-      incomplete: [],
     },
   ],
   overTimeUnit: "day",
@@ -166,10 +147,7 @@ const breakdown = {
       outputTokens: 26_000,
       totalTokens: 336_000,
       costUsd: 1.4,
-      apiCostUsd: 1.4,
-      apiCostEstimated: false,
       modelCalls: 60,
-      incomplete: [],
     },
     {
       date: "2026-11-11",
@@ -177,10 +155,7 @@ const breakdown = {
       outputTokens: 30_000,
       totalTokens: 330_000,
       costUsd: 1.4,
-      apiCostUsd: 1.4,
-      apiCostEstimated: false,
       modelCalls: 60,
-      incomplete: [],
     },
     {
       date: "2026-11-12",
@@ -188,10 +163,7 @@ const breakdown = {
       outputTokens: 30_000,
       totalTokens: 330_000,
       costUsd: 1.4,
-      apiCostUsd: 1.4,
-      apiCostEstimated: false,
       modelCalls: 60,
-      incomplete: [],
     },
   ],
 };
@@ -205,10 +177,7 @@ const monthlyUsage = Array.from({ length: 30 }, (_, index) => {
     outputTokens: totalTokens * 0.1,
     totalTokens,
     costUsd: totalTokens / 237_000,
-    apiCostUsd: totalTokens / 237_000,
-    apiCostEstimated: false,
     modelCalls: 6,
-    incomplete: [],
   };
 });
 
@@ -289,7 +258,7 @@ test("account menu shows the usage hint and Usage shows allowances and credits o
           overTime: input.range === "30d" ? monthlyUsage : breakdown.overTime,
           ...(filtered
             ? {
-                totals: { ...point, runs: 14, incomplete: ["totalTokens"] },
+                totals: { ...point, runs: 14, tokensPartial: true },
                 models: [
                   {
                     provider: "subscription",

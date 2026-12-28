@@ -1,8 +1,8 @@
 import { ph } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
-import type { BillingStatus, PlanLimits, UsageSummary, UsageTotalField } from "@rakazo/contracts";
+import type { BillingStatus, PlanLimits, UsageSummary } from "@rakazo/contracts";
 import { hasLab, modelCreditsUsd } from "@rakazo/contracts";
-import { accountDisplay, floorCents, formatTimeUntil } from "@rakazo/core";
+import { accountDisplay, formatTimeUntil } from "@rakazo/core";
 import type { Href } from "expo-router";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import type { ComponentProps } from "react";
@@ -152,29 +152,14 @@ export default function Account() {
     style: "currency",
     currency: "USD",
   });
-  // A total that leaves out calls without the figure reads as a floor.
-  const floor = (totals: Pick<UsageSummary, "incomplete">, field: UsageTotalField, text: string) =>
-    totals.incomplete?.includes(field) ? `${text}+` : text;
-  const tokenCount = (totals: Pick<UsageSummary, "totalTokens" | "incomplete">) =>
-    totals.totalTokens == null
-      ? "—"
-      : floor(totals, "totalTokens", count.format(totals.totalTokens));
-  // Calls without a cost of their own (a subscription's) are priced at list rates, so it's
-  // approximate; a floor rounds down, so it never claims more than the calls it counts.
-  const cost = (
-    totals: Pick<UsageSummary, "costUsd" | "apiCostUsd" | "apiCostEstimated" | "incomplete">,
-  ) => {
-    // A server from before API cost sends only the real cost.
-    const field = totals.apiCostUsd === undefined ? "costUsd" : "apiCostUsd";
-    const value = totals[field];
-    if (value == null) return undefined;
-    const text = totals.incomplete?.includes(field)
-      ? `${usd.format(floorCents(value))}+`
+  const tokenCount = (value: number | null | undefined) =>
+    value == null ? "—" : count.format(value);
+  const cost = (value: number | null | undefined) =>
+    value == null
+      ? undefined
       : value > 0 && value < 0.01
         ? `<${usd.format(0.01)}`
         : usd.format(value);
-    return totals.apiCostEstimated ? `≈${text}` : text;
-  };
   const usageBlock = (
     <SettingsRow
       key="usage"
@@ -182,10 +167,10 @@ export default function Account() {
       title={t`Usage`}
       detail={
         usage
-          ? t`${ph({ runs: count.format(usage.runs) })} runs, ${ph({ tokens: tokenCount(usage) })} tokens`
+          ? t`${ph({ runs: count.format(usage.runs) })} runs, ${ph({ tokens: tokenCount(usage.totalTokens) })} tokens`
           : undefined
       }
-      value={usage ? cost(usage) : undefined}
+      value={cost(usage?.costUsd)}
     />
   );
   const creditsRow =
@@ -232,8 +217,8 @@ export default function Account() {
           key={`${row.provider}:${row.model}`}
           accessible
           title={row.model}
-          detail={`${row.provider}, ${t`${ph({ calls: count.format(row.modelCalls) })} calls, ${ph({ tokens: tokenCount(row) })} tokens`}`}
-          value={cost(row)}
+          detail={`${row.provider}, ${t`${ph({ calls: count.format(row.modelCalls) })} calls, ${ph({ tokens: tokenCount(row.totalTokens) })} tokens`}`}
+          value={cost(row.costUsd)}
         />
       ))}
     </SettingsGroup>

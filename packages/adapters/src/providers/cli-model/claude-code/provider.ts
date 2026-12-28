@@ -18,7 +18,7 @@ const DEFAULT_CONTEXT_WINDOW = 200_000;
 const DEFAULT_MAX_TOKENS = 32_000;
 
 interface ClaudeCodeProviderOptions {
-  modelIds: readonly string[];
+  modelId: string;
   accessCheck?: PersonalCliAccessCheck;
 }
 
@@ -40,20 +40,6 @@ export function claudeCodeModel(id: string, models: Models): Model<Api> {
     contextWindow: card?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
     maxTokens: card?.maxTokens ?? DEFAULT_MAX_TOKENS,
   };
-}
-
-/** The plan covers Claude Code's usage; at list price it costs what the same Anthropic model does. */
-export function claudeCodeListPrice(id: string, models: Models) {
-  return models.getModel("anthropic", id)?.cost;
-}
-
-/** The deployment model, then any others the operator lists in `RAKAZO_CLAUDE_CODE_MODELS`. */
-export function claudeCodeModelIds(
-  defaultModel: string,
-  extra = process.env.RAKAZO_CLAUDE_CODE_MODELS,
-): string[] {
-  const listed = (extra ?? "").split(",").map((id) => id.trim());
-  return [...new Set([defaultModel, ...listed].filter(Boolean))];
 }
 
 export function claudeCodeProvider(models: Models, options: ClaudeCodeProviderOptions): Provider {
@@ -82,7 +68,7 @@ export function claudeCodeProvider(models: Models, options: ClaudeCodeProviderOp
         resolve: async () => ({ auth: {}, source: "claude auth login" }),
       },
     },
-    models: options.modelIds.map((id) => claudeCodeModel(id, models)),
+    models: [claudeCodeModel(options.modelId, models)],
     api: { stream, streamSimple: stream },
   });
 }
