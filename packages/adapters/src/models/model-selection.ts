@@ -49,18 +49,19 @@ import {
   creditsCanPriceModel,
   listPiCatalog,
   offeredCatalog,
-  scriptedCatalogEntry,
 } from "../runtime/pi/models/pi-models.js";
 import { CHATGPT_OAUTH_PROVIDER } from "../runtime/pi/models/pi-oauth.js";
 import { OPENAI_COMPATIBLE_PROVIDER_ID } from "../runtime/pi/models/pi-openai-compatible-provider.js";
 import { resolveDeploymentModel } from "./deployment-model.js";
 import {
+  isCatalogModelChoice,
   localModelChoiceError,
   PINNED_PROVIDER_NOT_CONNECTED,
   UNKNOWN_PROVIDER_MODEL,
 } from "./pinned-model.js";
 
 export {
+  isCatalogModelChoice,
   PINNED_PROVIDER_NOT_CONNECTED,
   pinnedModelCredentialError,
   UNKNOWN_PROVIDER_MODEL,
@@ -86,12 +87,6 @@ import { connectionModelSettings } from "./model-settings.js";
 import { catalogKnowsModel, modelAcceptsImageInput } from "./model-vision.js";
 
 export type ModelCredential = Awaited<ReturnType<typeof findModelCredential>>;
-
-export function isCatalogModelChoice(provider: string, modelId: string) {
-  return [...listPiCatalog(), scriptedCatalogEntry].some(
-    (item) => item.provider === canonicalPiProviderId(provider) && item.id === modelId,
-  );
-}
 
 async function credentialLiveListsModel(
   prisma: PrismaClient,
@@ -217,8 +212,6 @@ export function subscriptionSignInChoice(
   if (!preset || !untouched) return { modelId, thinkingLevel };
   return { modelId: preset.id, thinkingLevel: thinkingLevel || preset.thinkingLevel };
 }
-
-/** A run pinned to a provider the user has no connection for. */
 
 export class UnavailableModelForAuthError extends Error {
   constructor(message = UNAVAILABLE_MODEL_FOR_AUTH_MESSAGE) {

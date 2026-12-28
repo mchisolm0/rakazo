@@ -1,14 +1,22 @@
 import { usableModelId } from "@rakazo/contracts";
-import { connectablePersonalCli } from "../cli-models/personal-cli-connections.js";
+import { canonicalPiProviderId } from "@rakazo/contracts/model-provider";
 import { liveCatalogEntry } from "../runtime/pi/models/pi-live-catalog.js";
 import { LOCAL_PROVIDER_ID, localModelIds } from "../runtime/pi/models/pi-local-provider-id.js";
+import { listPiCatalog, scriptedCatalogEntry } from "../runtime/pi/models/pi-models.js";
 import { OPENAI_COMPATIBLE_PROVIDER_ID } from "../runtime/pi/models/pi-openai-compatible-provider.js";
 import { isRunnableLocalModel } from "./deployment-model.js";
+import { modelProviderDefinition } from "./model-provider-registry.js";
 import type { ModelChoice } from "./model-selection.js";
-import { isCatalogModelChoice } from "./model-selection.js";
 
+/** A run pinned to a provider the user has no connection for. */
 export const PINNED_PROVIDER_NOT_CONNECTED = "Connect that model provider first";
 export const UNKNOWN_PROVIDER_MODEL = "Unknown model for that provider";
+
+export function isCatalogModelChoice(provider: string, modelId: string) {
+  return [...listPiCatalog(), scriptedCatalogEntry].some(
+    (item) => item.provider === canonicalPiProviderId(provider) && item.id === modelId,
+  );
+}
 
 /** Why a keyless choice on the operator's local server cannot run, or undefined when it can. */
 export function localModelChoiceError(provider: string, modelId: string): string | undefined {
@@ -31,7 +39,7 @@ export function pinnedModelCredentialError(
   // The enabled list lives in the secret, so the run path checks openai-compatible and CLI ids.
   if (
     choice.modelProvider === OPENAI_COMPATIBLE_PROVIDER_ID ||
-    connectablePersonalCli(choice.modelProvider)
+    modelProviderDefinition(choice.modelProvider)?.cliConnection
   ) {
     return undefined;
   }
