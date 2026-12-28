@@ -36,8 +36,6 @@ export type SendPayload = {
   initialBotTarget?: string;
   botTarget?: string;
   groupTarget?: string;
-  /** A topic in the bot's chat; its attachments still belong to the bot. */
-  topicTarget?: string;
   reroutedToGroup: boolean;
   plan: ReturnType<typeof resolveComposerSendPlan>;
   attachments: PickedAttachment[];
@@ -74,9 +72,8 @@ export async function deliverSend(
   request: typeof rpc,
   foregroundCalendarDeviceKey?: () => string | undefined,
 ): Promise<number | undefined> {
-  const { plan, groupTarget, botTarget, topicTarget, reroutedToGroup, attachments } = payload;
-  const owner = groupTarget ? { groupId: groupTarget } : { botId: botTarget! };
-  const target = topicTarget && !groupTarget ? { ...owner, topicId: topicTarget } : owner;
+  const { plan, groupTarget, botTarget, reroutedToGroup, attachments } = payload;
+  const target = groupTarget ? { groupId: groupTarget } : { botId: botTarget! };
   if (!plan.shouldSend) {
     if (plan.shouldRunRoutines)
       await request("threads/sendWithRoutines", {
@@ -93,7 +90,7 @@ export async function deliverSend(
       const artifact = await request(
         "artifacts/create",
         {
-          ...owner,
+          ...target,
           name: pending.name,
           mimeType: pending.mimeType,
           contentBase64: pending.contentBase64,

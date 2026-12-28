@@ -1,17 +1,18 @@
-import { ACTIVE_RUN_STATUSES, BACKGROUND_HELPER_TRIGGER } from "@rakazo/core";
+import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
 import { bestEffort } from "@rakazo/logging";
 import { createRetentionPruner } from "../account/security-events.js";
 import type { PrismaClient } from "../database/client.js";
+import { parsePositiveInteger } from "../database/client.js";
 import { runAsSystem } from "../database/row-security.js";
 import {
   THREAD_LOCK_TRANSACTION_OPTIONS,
   withTransactionRetry,
 } from "../database/transaction-retry.js";
 import { conversationRunsWhere } from "../runs/cancel-runs.js";
-import { lockChatTopics } from "../threads/topic-locks.js";
-import { parseRetentionDays } from "./retention-days.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** About a century: far enough to mean never, and well inside the range of a date. */
+const MAX_DAYS = 36_500;
 const THREAD_PAGE_SIZE = 200;
 /** Rows one transaction deletes, so a very old chat is cleared over several short ones. */
 const CHUNK_SIZE = 500;
@@ -22,11 +23,14 @@ const CHUNK_SIZE = 500;
  * operator believes it is pruned.
  */
 export function chatHistoryRetentionDays(source: NodeJS.ProcessEnv = process.env): number | null {
-  return parseRetentionDays(
-    "CHAT_HISTORY_RETENTION_DAYS",
-    source.CHAT_HISTORY_RETENTION_DAYS,
-    null,
-  );
+  const raw = source.CHAT_HISTORY_RETENTION_DAYS?.trim();
+  if (!raw) return null;
+  const days = /^\d+$/.test(raw) ? parsePositiveInteger(raw, 0) : 0;
+  if (days === 0 || days > MAX_DAYS)
+    throw new Error(
+      `CHAT_HISTORY_RETENTION_DAYS must be a whole number of days, at most ${MAX_DAYS}`,
+    );
+  return days;
 }
 
 /**
@@ -66,47 +70,15 @@ async function pruneThreadChunk(
         orderBy: { message: { seq: "asc" } },
         select: { message: { select: { seq: true } } },
       });
-      // A message's topic goes with it, so one whose topic is still in use is kept, with all after.
-      // Locked first, as a reply locks it, so no reply lands between this check and the delete.
-      await lockChatTopics(tx, threadId);
-      const liveTopicRoot = await tx.message.findFirst({
-        where: {
-          threadId,
-          topic: {
-            is: {
-              OR: [
-                { messages: { some: { createdAt: { gte: cutoff } } } },
-                { runs: { some: { status: { in: [...ACTIVE_RUN_STATUSES] } } } },
-                // A helper started there runs in its own thread but answers in the topic.
-                {
-                  messages: {
-                    some: {
-                      sourceRuns: {
-                        some: {
-                          trigger: BACKGROUND_HELPER_TRIGGER,
-                          status: { in: [...ACTIVE_RUN_STATUSES] },
-                        },
-                      },
-                    },
-                  },
-                },
-              ],
-            },
-          },
-        },
-        orderBy: { seq: "asc" },
-        select: { seq: true },
-      });
       const stopAt = Math.min(
         firstKept?.seq ?? Number.POSITIVE_INFINITY,
         waiting?.message.seq ?? Number.POSITIVE_INFINITY,
-        liveTopicRoot?.seq ?? Number.POSITIVE_INFINITY,
       );
       const due = await tx.message.findMany({
         where: { threadId, ...(Number.isFinite(stopAt) ? { seq: { lt: stopAt } } : {}) },
         orderBy: { seq: "asc" },
         take: CHUNK_SIZE,
-        select: { id: true, seq: true, clientNonce: true },
+        select: { seq: true },
       });
       // Events repeat message content, so none that could belong to a message that stays goes:
       // only those older than the oldest message left after this chunk (and than the cutoff).
@@ -126,13 +98,6 @@ async function pruneThreadChunk(
 
       const last = due.at(-1);
       if (last) {
-        // A signed delivery stays valid after its message goes, so its nonce must still stop a replay.
-        await tx.prunedMessageNonce.createMany({
-          data: due.flatMap(({ id, seq, clientNonce }) =>
-            clientNonce ? [{ threadId, clientNonce, messageId: id, seq }] : [],
-          ),
-          skipDuplicates: true,
-        });
         await tx.message.deleteMany({ where: { threadId, seq: { lte: last.seq } } });
         // As when a chat is cleared: the cursor sits on the last deleted message, so compaction
         // resumes at the first one left instead of stopping at a gap; the summary, which was
@@ -170,16 +135,12 @@ export async function pruneChatHistory(
   let removed = 0;
   let after = "";
   for (;;) {
-    // Chats whose oldest message or oldest event is past the window; one index probe per table.
+    // Only chats whose oldest message is past the window; one index probe per chat.
     const page = await prisma.$queryRaw<Array<{ id: string }>>`
       SELECT t.id FROM threads t
       WHERE t.id > ${after}
-        AND (
-          (SELECT m."createdAt" FROM messages m WHERE m."threadId" = t.id
-           ORDER BY m.seq ASC LIMIT 1) < ${cutoff}::timestamp(3)
-          OR (SELECT e."createdAt" FROM events e WHERE e."threadId" = t.id
-              ORDER BY e.seq ASC LIMIT 1) < ${cutoff}::timestamp(3)
-        )
+        AND (SELECT m."createdAt" FROM messages m WHERE m."threadId" = t.id
+             ORDER BY m.seq ASC LIMIT 1) < ${cutoff}::timestamp(3)
       ORDER BY t.id LIMIT ${THREAD_PAGE_SIZE}`;
     for (const { id } of page) {
       for (;;) {

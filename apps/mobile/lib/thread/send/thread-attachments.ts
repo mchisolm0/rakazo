@@ -25,8 +25,6 @@ import {
 } from "../../composer/pick-attachments";
 import { attachmentCountSkipReason } from "../../composer/pick-attachments-filter";
 import { useFileDrop } from "../../composer/use-file-drop";
-import { reportMobileError } from "../../platform/monitoring";
-import { chatTargetKey } from "../thread-target";
 
 export type PendingAttachment = PickedAttachment & { threadKey: string };
 
@@ -85,21 +83,19 @@ function formatAttachmentSkip(item: { name: string; reason: string }): string {
 export function useThreadAttachments({
   botId,
   groupId,
-  topicId,
   readOnly,
   uploadConfig,
   draftScope,
 }: {
   botId?: string;
   groupId?: string;
-  topicId?: string;
   readOnly: boolean;
   uploadConfig?: { maxUploadSizeBytes?: number; maxAttachmentsPerMessage?: number };
   /** The chat's draft key; unsent attachments stay under it between visits to the chat. */
   draftScope?: ComposerDraftScope;
 }) {
   const { t } = useLingui();
-  const threadKey = chatTargetKey({ botId, groupId, topicId });
+  const threadKey = groupId ?? botId;
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>(() =>
     draftScope ? (retainedDraftAttachments.get(retainedScopeKey(draftScope)) ?? []) : [],
   );
@@ -172,7 +168,7 @@ export function useThreadAttachments({
       skipped: Array<{ name: string; reason: string }>;
     }>,
   ) {
-    const targetKey = threadKey;
+    const targetKey = groupId ?? botId;
     if (!targetKey) return;
     let result: Awaited<ReturnType<typeof picker>>;
     try {
@@ -186,7 +182,7 @@ export function useThreadAttachments({
       setAttachmentNotice(errorText(error, t`Could not attach files`));
       return;
     }
-    if (threadKey !== targetKey) return;
+    if ((groupId ?? botId) !== targetKey) return;
     // Two drops can overlap, so the room left is settled against the draft as it
     // is now, not as it was when this read began.
     const room = Math.max(
@@ -225,7 +221,7 @@ export function useThreadAttachments({
       );
     },
     {
-      enabled: !readOnly && Boolean(threadKey),
+      enabled: !readOnly && Boolean(groupId ?? botId),
       maxBytes: attachmentMaxBytes(uploadConfig),
       maxFiles: attachmentMaxCount(uploadConfig),
     },
@@ -246,18 +242,16 @@ export function useThreadAttachments({
   };
 }
 
-/** Takes an incoming share when the chosen chat is visible and its upload limits are known. */
+/** Takes an incoming share into this chat once its upload limits are known. */
 export function useIncomingShareImport({
   attachments,
   composerRef,
-  focused,
   readOnly,
   threadKey,
   uploadConfig,
 }: {
   attachments: ReturnType<typeof useThreadAttachments>;
   composerRef: RefObject<ThreadComposerHandle | null>;
-  focused: boolean;
   readOnly: boolean;
   threadKey: string | undefined;
   uploadConfig?: { maxUploadSizeBytes?: number; maxAttachmentsPerMessage?: number };
@@ -269,6 +263,9 @@ export function useIncomingShareImport({
     setPendingAttachments,
     setAttachmentNotice,
   } = attachments;
+  // The share a settings refresh interrupted. It is retried on its own, so a
+  // share that arrived in the meantime is left for the picker, not taken here.
+  const interruptedShare = useRef<{ generation: number } | null>(null);
   const [retryTick, setRetryTick] = useState(0);
   // A warm link to another chat commits before this effect's cleanup runs; a read that settles
   // in between must not land in the state the new chat is about to replace. Set at commit, so a
@@ -278,9 +275,15 @@ export function useIncomingShareImport({
     committedThread.current = threadKey;
   }, [threadKey]);
   useEffect(() => {
-    if (!focused || !threadKey || readOnly || !uploadConfig || importingShare.current) return;
-    const share = takeIncomingShare(threadKey);
+    if (!threadKey || readOnly || !uploadConfig || importingShare.current) return;
+    const interrupted = interruptedShare.current;
+    interruptedShare.current = null;
+    const share = takeIncomingShare();
     if (!share) return;
+    if (interrupted && share.generation !== interrupted.generation) {
+      retryIncomingShare(share);
+      return;
+    }
     let active = true;
     importingShare.current = true;
     setShareImporting(true);
@@ -296,12 +299,8 @@ export function useIncomingShareImport({
           retryIncomingShare(share);
           return;
         }
-        if (result.failedFiles.length) {
-          reportMobileError(new Error("Shared files could not be read"), "mobile.share", {
-            action: "import",
-          });
+        if (result.failedFiles.length)
           retryIncomingShare({ ...share, text: "", files: result.failedFiles });
-        }
         // A drop or a picker opened before the import can add files while it reads, so the
         // room left is settled against the draft as it is now, as in addAttachments.
         const maxCount = attachmentMaxCount(uploadConfig);
@@ -346,6 +345,7 @@ export function useIncomingShareImport({
         // Only a pass that settings cancelled is tried again; a file the reader
         // rejected is reported once instead of looping until the share expires.
         if (!active && isIncomingShareCurrent(share)) {
+          interruptedShare.current = share;
           retryIncomingShare(share);
           setRetryTick((tick) => tick + 1);
         }
@@ -354,5 +354,5 @@ export function useIncomingShareImport({
     return () => {
       active = false;
     };
-  }, [focused, threadKey, readOnly, uploadConfig, retryTick]);
+  }, [threadKey, readOnly, uploadConfig, retryTick]);
 }

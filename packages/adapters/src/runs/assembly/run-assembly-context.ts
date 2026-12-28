@@ -50,7 +50,6 @@ import {
   voiceCallInstruction,
 } from "./run-instructions.prompt.js";
 import { loadSharedSpaceNote } from "./shared-space-note.js";
-import { loadTopicActivityContext, loadTopicRootContext } from "./topic-context.js";
 
 export async function createRunContext(
   services: RunExecutorServices,
@@ -421,21 +420,6 @@ export async function buildTurnPrompt(
     people && !ownerComputerRoutine
       ? await loadSharedSpaceNote(deps.prisma, run.spaceId, run.userId)
       : undefined;
-  const readsHistory = parts.records.historyReach !== "none";
-  // Per turn, after the history: the chat hears what moved in its threads without their replies.
-  // Only the owner's own chat turns: a routine or a channel reads just what its history rules allow.
-  const topicActivity =
-    readsHistory && thread.botId && !nonOwnerChatRun && run.trigger !== "routine"
-      ? await bestEffort(
-          "summarize thread activity for the chat",
-          loadTopicActivityContext(deps.prisma, {
-            mainThreadId: thread.id,
-            userId: run.userId,
-            since: previousMessageAt(historyMessages, currentTurnMessage?.id),
-          }),
-        )
-      : undefined;
-  const topicRoot = readsHistory ? await loadTopicRootContext(deps.prisma, thread) : undefined;
   const prompt = [
     replyContext,
     parts.meetingContext,
@@ -458,14 +442,10 @@ export async function buildTurnPrompt(
       : `<user_computer>\n${userComputerTurnInstruction(userComputerConnected)}\n</user_computer>`,
     lateRoutineNote,
     sharedSpaceNote,
-    topicActivity,
   ]
     .filter(Boolean)
     .join("\n\n");
   const historicalContext: AgentRunRequest["history"] = [];
-  if (topicRoot) {
-    historicalContext.push({ role: "user", content: redactSecrets(topicRoot, runSecrets) });
-  }
   if (compactedHistory.usedLocalSummary && compactedHistory.summary) {
     historicalContext.push({
       role: "user",

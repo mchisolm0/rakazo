@@ -1,13 +1,10 @@
 import { useLingui } from "@lingui/react/macro";
-import type { TopicSummary } from "@rakazo/contracts";
 import type { ThreadItem } from "@rakazo/core";
 import {
   answerableAskMessageIds,
-  continuedSenderMessageIds,
   dismissableAskMessageIds,
   groupVoiceChats,
   memberName,
-  messageAuthorName,
   otherAuthor,
   separateAskAnswers,
   timeSeparatorIds,
@@ -24,7 +21,6 @@ import { threadHeaderFloats } from "../../lib/thread/scroll/thread-edges";
 import { previewMessageText } from "../../lib/thread/thread-message-text";
 import type { useThreadTranscript } from "../../lib/thread/thread-transcript";
 import { VoiceChatCard } from "../calls/VoiceChatCard";
-import { hasSenderLabelContent } from "./message-bubble";
 import type { MessageRowActions } from "./message-row";
 import { MessageRow } from "./message-row";
 import { TimeSeparator } from "./time-separator";
@@ -45,11 +41,8 @@ export function useLatestRowActions(current: MessageRowActions): MessageRowActio
       helperToggle: (measure, toggle, opening) =>
         rowActionsRef.current.helperToggle(measure, toggle, opening),
       reply: (message) => rowActionsRef.current.reply(message),
-      openTopic: (message) => rowActionsRef.current.openTopic(message),
       quote: (message) => rowActionsRef.current.quote(message),
       select: (text) => rowActionsRef.current.select(text),
-      startSelection: (message) => rowActionsRef.current.startSelection(message),
-      toggleSelection: (message) => rowActionsRef.current.toggleSelection(message),
       speak: (message) => rowActionsRef.current.speak(message),
       react: (message, reaction) => rowActionsRef.current.react(message, reaction),
       markUnread: (message) => rowActionsRef.current.markUnread(message),
@@ -58,7 +51,7 @@ export function useLatestRowActions(current: MessageRowActions): MessageRowActio
       openBot: (id, name) => rowActionsRef.current.openBot(id, name),
       openComputer: (id, name) => rowActionsRef.current.openComputer(id, name),
       previewFile: (artifactId) => rowActionsRef.current.previewFile(artifactId),
-      previewImage: (target, gallery) => rowActionsRef.current.previewImage(target, gallery),
+      previewImage: (target) => rowActionsRef.current.previewImage(target),
       jump: (id) => rowActionsRef.current.jump(id),
       dismissChoice: (id, question) => rowActionsRef.current.dismissChoice(id, question),
       openPeerChat: (peer) => rowActionsRef.current.openPeerChat(peer),
@@ -76,7 +69,6 @@ export function useThreadRows({
   rowActions,
   botId,
   groupId,
-  topicId,
   inGroup,
   readOnly,
   onCall,
@@ -89,9 +81,6 @@ export function useThreadRows({
   readSeq,
   markedUnreadMessageId,
   highlightedMessageId,
-  topicsByRoot,
-  canOpenTopic,
-  selectedIds,
 }: {
   snap: MobileSnapshot | null;
   userId: string;
@@ -99,8 +88,6 @@ export function useThreadRows({
   rowActions: MessageRowActions;
   botId?: string;
   groupId?: string;
-  /** Set on a topic's screen: its cards answer and stop in the topic, not the bot's chat. */
-  topicId?: string;
   inGroup: boolean;
   readOnly: boolean;
   onCall: boolean;
@@ -114,11 +101,6 @@ export function useThreadRows({
   readSeq: number | null;
   markedUnreadMessageId?: string;
   highlightedMessageId: string | null;
-  /** The bot chat's topics by the message each replies to. */
-  topicsByRoot?: ReadonlyMap<string, TopicSummary>;
-  canOpenTopic: boolean;
-  /** The messages chosen to copy together; null while not choosing. */
-  selectedIds: ReadonlySet<string> | null;
 }) {
   const { t } = useLingui();
   const locale = useUiLocale();
@@ -132,43 +114,25 @@ export function useThreadRows({
     [visibleMessages, readSeq, snap?.olderCursor, userId],
   );
   // Group calls in reading order, then reverse for the inverted list.
-  const { liveItems, continuedSenderIds } = useMemo(() => {
-    const items = groupVoiceChats(visibleMessages);
-    const continuedSenderIds = continuedSenderMessageIds(
-      items,
-      separatorIds,
-      unreadDividerId,
-      hasSenderLabelContent,
-    );
-    return { liveItems: items.reverse(), continuedSenderIds };
-  }, [visibleMessages, separatorIds, unreadDividerId]);
+  const liveItems = useMemo(() => groupVoiceChats(visibleMessages).reverse(), [visibleMessages]);
   const messagesById = useMemo(
     () => new Map((snap?.messages ?? []).map((message) => [message.id, message])),
     [snap?.messages],
   );
 
   const renderMessageRow = useCallback(
-    (
-      message: MobileMessage,
-      options?: { enableJump?: boolean; index?: number; readOnly?: boolean },
-    ) => {
-      const rowReadOnly = readOnly || (options?.readOnly ?? false);
+    (message: MobileMessage, options?: { enableJump?: boolean; index?: number }) => {
       const parent = message.replyToMessageId
         ? messagesById.get(message.replyToMessageId)
         : undefined;
-      const replyAuthor = messageAuthorName(
-        {
-          role: message.replyPreview?.role ?? parent?.role,
-          botId: message.replyPreview?.botId ?? parent?.botId,
-          author: message.replyPreview?.author ?? parent?.author,
-        },
-        userId,
-        (replyBotId) =>
-          memberName(snap?.members, replyBotId) ??
-          mentionBots.find((bot) => bot.id === replyBotId)?.name ??
-          displayName,
-        { you: t`You`, bot: t`Bot` },
-      );
+      const replyBotId = message.replyPreview?.botId ?? parent?.botId;
+      const replyAuthor =
+        (message.replyPreview?.role ?? parent?.role) === "user"
+          ? (otherAuthor(message.replyPreview?.author ?? parent?.author, userId)?.name ?? t`You`)
+          : (memberName(snap?.members, replyBotId) ??
+            mentionBots.find((bot) => bot.id === replyBotId)?.name ??
+            displayName ??
+            t`Bot`);
       const messageReactions = reactionView.reactions.get(message.id);
       const activityBotId =
         !inGroup && message.role === "bot" && message.id.startsWith("progress:")
@@ -191,15 +155,13 @@ export function useThreadRows({
           botId={botId}
           bubbleBotId={botId ?? snap?.members?.[0]?.botId ?? ""}
           groupId={groupId}
-          topicId={topicId}
           botName={displayName}
-          hideSenderLabel={!options?.enableJump && continuedSenderIds.has(message.id)}
           showBotSenderName={showBotSenderName}
           bots={mentionBots}
           members={snap?.members}
-          readOnly={rowReadOnly}
+          readOnly={readOnly}
           onCall={onCall}
-          canAnswer={!rowReadOnly && answerableAskIds.has(message.id)}
+          canAnswer={!readOnly && answerableAskIds.has(message.id)}
           canDismiss={dismissableAskIds.has(message.id)}
           highlighted={highlightedMessageId === message.id}
           separator={separatorIds.has(message.id)}
@@ -228,17 +190,12 @@ export function useThreadRows({
           columnWidth={columnWidth}
           enableJump={options?.enableJump ?? false}
           index={options?.index ?? 0}
-          topic={topicsByRoot?.get(message.id)}
-          canOpenTopic={canOpenTopic}
-          selecting={selectedIds !== null}
-          selected={selectedIds?.has(message.id) ?? false}
         />
       );
     },
     [
       messagesById,
       separateAnswers,
-      continuedSenderIds,
       showBotSenderName,
       snap?.members,
       snap?.activeRuns,
@@ -250,7 +207,6 @@ export function useThreadRows({
       inGroup,
       botId,
       groupId,
-      topicId,
       currentBot,
       currentBotStatus,
       userBubble,
@@ -260,15 +216,12 @@ export function useThreadRows({
       answerableAskIds,
       dismissableAskIds,
       highlightedMessageId,
-      selectedIds,
       separatorIds,
       visibleMessages[0]?.id,
       unreadDividerId,
       markedUnreadMessageId,
       columnWidth,
       userId,
-      topicsByRoot,
-      canOpenTopic,
       t,
       locale,
     ],
@@ -293,25 +246,12 @@ export function useThreadRows({
               afterSeparator={Boolean(item.messages[0] && separatorIds.has(item.messages[0].id))}
             />
           ) : null}
-          <VoiceChatCard
-            group={item}
-            selectedIds={selectedIds}
-            onToggleSelection={rowActions.toggleSelection}
-            onStartSelection={rowActions.startSelection}
-          />
+          <VoiceChatCard group={item} />
         </View>
       ) : (
         renderMessageRow(item.message)
       ),
-    [
-      renderMessageRow,
-      rowActions.startSelection,
-      rowActions.toggleSelection,
-      selectedIds,
-      separatorIds,
-      unreadDividerId,
-      visibleMessages[0]?.id,
-    ],
+    [renderMessageRow, separatorIds, unreadDividerId, visibleMessages[0]?.id],
   );
 
   return { liveItems, renderMessageRow, renderItem };

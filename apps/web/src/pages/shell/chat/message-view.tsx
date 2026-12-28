@@ -102,7 +102,6 @@ export const MessageView = memo(function MessageView({
   rpc,
   showToolActivity,
   onReply,
-  onReplyInThread,
   onMarkUnread,
   markedUnread = false,
   onReact,
@@ -159,12 +158,10 @@ export const MessageView = memo(function MessageView({
   onOpenAgentImport?: () => void;
   rpc: ReturnType<typeof createSpaceRpc>;
   showToolActivity: boolean;
-  /** Hover actions; one left out is not offered. */
-  onReply?: (message: ThreadMessage) => void;
-  onReplyInThread?: (message: ThreadMessage) => void;
-  onMarkUnread?: (message: ThreadMessage) => void;
+  onReply: (message: ThreadMessage) => void;
+  onMarkUnread: (message: ThreadMessage) => void;
   markedUnread?: boolean;
-  onReact?: (message: ThreadMessage, reaction: MessageReaction) => Promise<void>;
+  onReact: (message: ThreadMessage, reaction: MessageReaction) => Promise<void>;
 }) {
   const message = useMemo(() => withPostText(shown), [shown]);
   const { t } = useLingui();
@@ -279,7 +276,6 @@ export const MessageView = memo(function MessageView({
       side={message.role === "user" ? "start" : "end"}
       speakerName={speakerName ?? author?.name}
       onReply={onReply}
-      onReplyInThread={onReplyInThread}
       onMarkUnread={onMarkUnread}
       markedUnread={markedUnread}
       onReact={onReact}

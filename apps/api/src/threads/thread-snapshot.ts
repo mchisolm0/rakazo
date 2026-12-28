@@ -6,12 +6,11 @@ import {
   projectMessages,
   runFailureError,
 } from "@rakazo/core";
-import type { Prisma, PrismaClient } from "@rakazo/db";
+import type { PrismaClient } from "@rakazo/db";
 import { botRunStatuses, spaceIsShared } from "@rakazo/db";
 import { resolveComputerWork, toComputerStatus } from "../computers/computer-status.js";
 import { THREAD_MESSAGE_PAGE_SIZE } from "../routes/shared.js";
-import { loadMessagePage, loadTopicRootMessage } from "./thread-message-pages.js";
-import { findRetryableReplySource } from "./thread-retry.js";
+import { loadMessagePage } from "./thread-message-pages.js";
 import type { ThreadTarget } from "./thread-target.js";
 
 export async function threadSnapshot(
@@ -81,9 +80,6 @@ export async function threadSnapshot(
               botName: target.bot.name,
             }),
           ]);
-        const topicRoot = target.topicId
-          ? await loadTopicRootMessage(tx, target.topicId)
-          : undefined;
         const run = pickPrimaryPrivateActiveRun(activeRuns) ?? busyOrFailed;
         // A failure only surfaces while it is still the newest terminal run, or a stale
         // failure would reappear on every load. Compare by ordering, not timestamps:
@@ -127,25 +123,23 @@ export async function threadSnapshot(
         return {
           messagePage,
           last,
-          run: currentRun ? await mapRunWithRetryEligibility(tx, currentRun, viewerId) : null,
+          run: currentRun,
           activeRuns,
           liveEvents,
           shared,
           computer,
           work,
-          topicRoot,
         };
       },
       { timeout: 15_000, maxWait: 5_000 },
     );
     return {
-      ...(core.topicRoot ? { topicRoot: core.topicRoot } : {}),
       botId: target.botId,
       threadId: target.threadId,
       cursor: core.last?.seq ?? -1,
       messages: messagesWithLiveEvents(core.messagePage.messages, core.liveEvents, core.activeRuns),
       olderCursor: core.messagePage.olderCursor,
-      run: core.run,
+      run: core.run ? mapRun(core.run) : null,
       activeRuns: core.activeRuns.map(mapRun),
       computer: toComputerStatus(target.botId, core.computer, core.work, core.shared, viewerId),
     };
@@ -219,20 +213,11 @@ export async function threadSnapshot(
               orderBy: { seq: "asc" },
             })
           : [];
-      const terminalRun = pickLatestTerminalRun(recentTerminals);
       return {
         messagePage,
         last,
         activeRuns,
-        failedRun:
-          terminalRun?.status === "failed" &&
-          !activeRuns.some((run) => run.retryOfRunId === terminalRun.id)
-            ? await mapRunWithRetryEligibility(
-                tx,
-                terminalRun,
-                target.memberBotIds.includes(terminalRun.botId) ? viewerId : undefined,
-              )
-            : null,
+        terminalRun: pickLatestTerminalRun(recentTerminals),
         liveEvents,
         memberStatuses,
       };
@@ -253,7 +238,12 @@ export async function threadSnapshot(
     olderCursor: core.messagePage.olderCursor,
     // Match the live reducer: a failed latest terminal stays in run even while siblings are
     // still active or start late. A newer completed/cancelled terminal clears it.
-    run: core.failedRun ?? (primaryActiveRun ? mapRun(primaryActiveRun) : null),
+    run:
+      core.terminalRun?.status === "failed"
+        ? mapRun(core.terminalRun)
+        : primaryActiveRun
+          ? mapRun(primaryActiveRun)
+          : null,
     activeRuns: core.activeRuns.map(mapRun),
   };
 }
@@ -310,18 +300,6 @@ function messagesWithLiveEvents(
     );
   });
   return [...persisted, ...live];
-}
-
-async function mapRunWithRetryEligibility(
-  tx: Prisma.TransactionClient,
-  run: Parameters<typeof mapRun>[0] & { sourceMessageId: string | null },
-  viewerId: string | undefined,
-) {
-  const mapped = mapRun(run);
-  if (await findRetryableReplySource(tx, run, viewerId)) {
-    return { ...mapped, retryable: true };
-  }
-  return mapped;
 }
 
 function mapRun(run: {

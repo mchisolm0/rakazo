@@ -42,7 +42,6 @@ import { preferenceTools } from "./run-tools-preferences.js";
 import { purchaseTools } from "./run-tools-purchases.js";
 import { secretTools } from "./run-tools-secrets.js";
 import { taskTools } from "./run-tools-tasks.js";
-import { topicTools } from "./run-tools-topics.js";
 import {
   USER_COMPUTER_ACT_TOOL,
   USER_COMPUTER_OBSERVE_TOOL,
@@ -79,7 +78,6 @@ const TOOL_HANDLERS = new Map<string, ToolHandler>([
   ],
   ...Object.entries(integrationTools),
   ...Object.entries(taskTools),
-  ...Object.entries(topicTools),
   ...Object.entries(messagingTools),
   ...Object.entries(secretTools),
   ...Object.entries(fleetTools),

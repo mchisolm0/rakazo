@@ -1,10 +1,9 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { Bot, Group, ThreadSnapshot, TopicSummary } from "@rakazo/contracts";
+import type { Bot, Group, ThreadSnapshot } from "@rakazo/contracts";
 import { Button } from "@rakazo/ui-web";
 import { X } from "lucide-react";
 import type { ComponentProps, Dispatch, ReactNode, SetStateAction } from "react";
 import { PagesList } from "../../components/pages/PagesList";
-import type { SpaceQueries } from "../../lib/query/query";
 import type { createSpaceRpc } from "../../lib/query/rpc";
 import { RoutineEditor } from "../routines/RoutineEditor";
 import type { RoutineList } from "../routines/RoutineList";
@@ -12,15 +11,11 @@ import { CreateGroupForm, GroupSettings } from "../space/GroupPanel";
 import { BotSettings } from "./bots/bot-panel";
 import { ResizableSidePanel } from "./resizable-side-panel";
 import type { Panel } from "./right-panel-state";
-import type { ThreadMessageContext } from "./topics/thread-panel";
-import { ThreadPanel } from "./topics/thread-panel";
-import { ThreadsListPanel } from "./topics/threads-list-panel";
 import { firstThreadRoute } from "./use-shell-navigation";
 
-/** The panel beside the chat: a bot, a routine, a group, an import, or the bot chat's threads. */
+/** The panel beside the chat: a bot, a routine, a group, or an import. */
 export function ShellSidePanel({
   rpc,
-  threads,
   panel,
   setPanel,
   active,
@@ -40,22 +35,8 @@ export function ShellSidePanel({
   modelFocusRequest,
   onClearBot,
   discardChatAttachments,
-  onCoversChat,
-  onOverlays,
 }: {
   rpc: ReturnType<typeof createSpaceRpc>;
-  /** The open bot chat's threads; undefined in a group. */
-  threads:
-    | {
-        queries: SpaceQueries;
-        topics: readonly TopicSummary[];
-        /** The thread the "thread" panel shows, when it belongs to this chat. */
-        topicId: string | undefined;
-        onOpen: (topicId: string) => void;
-        meId: string | undefined;
-        messageContext: ThreadMessageContext;
-      }
-    | undefined;
   panel: Panel;
   setPanel: (panel: Panel) => void;
   active: Bot | undefined;
@@ -76,19 +57,9 @@ export function ShellSidePanel({
   onClearBot: (bot: Bot) => void;
   /** Drops a deleted chat's pending attachments with their previews. */
   discardChatAttachments: (threadKey: string) => void;
-  onCoversChat: (covers: boolean) => void;
-  onOverlays: (overlays: boolean) => void;
 }) {
   const { t } = useLingui();
-  // A thread opened from another chat, or the list in a group, has nothing to show here.
-  const threadsView =
-    active && threads && (panel === "threads" || (panel === "thread" && threads.topicId))
-      ? { active, threads, topicId: panel === "thread" ? threads.topicId : undefined }
-      : null;
-  const open =
-    panel === "threads" || panel === "thread"
-      ? Boolean(threadsView)
-      : Boolean(panel && (active || activeGroup));
+  const open = Boolean(panel && (active || activeGroup));
   const botView = panel === "routines" || panel === "pages" || panel === "settings" ? panel : null;
 
   async function createGroup(input: { name: string; botIds: string[] }) {
@@ -102,33 +73,9 @@ export function ShellSidePanel({
   }
 
   return (
-    <ResizableSidePanel
-      open={open}
-      panel={panel ?? "closed"}
-      onCoversChat={onCoversChat}
-      onOverlays={onOverlays}
-      onEscape={panel === "settings" && !computerOpen ? () => setPanel(null) : undefined}
-    >
-      {threadsView?.topicId ? (
-        <ThreadPanel
-          key={threadsView.topicId}
-          rpc={rpc}
-          queries={threadsView.threads.queries}
-          bot={threadsView.active}
-          topicId={threadsView.topicId}
-          topic={threadsView.threads.topics.find((topic) => topic.id === threadsView.topicId)}
-          meId={threadsView.threads.meId}
-          messageContext={threadsView.threads.messageContext}
-          onClose={() => setPanel(null)}
-        />
-      ) : threadsView ? (
-        <ThreadsListPanel
-          topics={threadsView.threads.topics}
-          onOpen={threadsView.threads.onOpen}
-          onClose={() => setPanel(null)}
-        />
-      ) : open ? (
-        <div className="rk-scroll h-full w-full overflow-y-auto px-5 pt-3.5 pb-[17px]">
+    <ResizableSidePanel open={open} panel={panel ?? "closed"}>
+      {open ? (
+        <div className="rk-scroll h-full w-full overflow-y-auto px-5 py-[17px]">
           {!(botView && active) &&
           panel !== "routine" &&
           panel !== "create-group" &&
@@ -141,12 +88,12 @@ export function ShellSidePanel({
               ) : null}
               <div className="ml-auto flex gap-1">
                 <Button
-                  variant="floating"
-                  size="icon"
+                  variant="ghost"
+                  size="icon-sm"
                   aria-label={t`Close panel`}
                   onClick={() => setPanel(null)}
                 >
-                  <X className="size-4.5" strokeWidth={1.75} />
+                  <X size={16} strokeWidth={1.8} />
                 </Button>
               </div>
             </div>

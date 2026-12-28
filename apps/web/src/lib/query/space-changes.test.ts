@@ -17,7 +17,6 @@ it("marks only the reads a change kind covers as stale", async () => {
     runs: key("runs", "list"),
     history: key("routines", "history"),
     usage: key("usage", "breakdown"),
-    topics: key("threads", "topics"),
     routines: key("routines", "list"),
     bots: key("bots", "list"),
   };
@@ -28,9 +27,9 @@ it("marks only the reads a change kind covers as stale", async () => {
       .map(([name]) => name);
 
   await spaceChanged("runs", client);
-  expect(invalidated()).toEqual(["runs", "history", "usage", "topics"]);
+  expect(invalidated()).toEqual(["runs", "history", "usage"]);
   await spaceChanged("routines", client);
-  expect(invalidated()).toEqual(["runs", "history", "usage", "topics", "routines"]);
+  expect(invalidated()).toEqual(["runs", "history", "usage", "routines"]);
 });
 
 it("marks the nested MCP server list stale after a capabilities signal", async () => {

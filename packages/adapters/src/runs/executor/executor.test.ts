@@ -1496,7 +1496,7 @@ describe("run notification preference", () => {
             notifyOnReply: true,
           },
         },
-        thread: { select: { groupId: true, parentMessageId: true } },
+        thread: { select: { groupId: true } },
       },
     });
 

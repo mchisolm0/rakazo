@@ -45,7 +45,6 @@ import { withUserBubble } from "../../lib/messages/user-bubble";
 import { useResolvedAppearance } from "../../lib/native/native";
 import { PageCard } from "../../lib/pages/page-card";
 import { botDisplayName, speakerColorFor } from "../../lib/thread/thread-message-text";
-import { chatTargetInput } from "../../lib/thread/thread-target";
 import { AppConnectCard } from "../cards/AppConnectCard";
 import { AskActions } from "../cards/AskActions";
 import { AskReceiptView } from "../cards/ask-receipt";
@@ -194,7 +193,7 @@ function MessageBubbleBody(props: ComponentProps<typeof MessageBubbleContent>) {
           key={`question-${index}`}
           block={first}
           messageId={message.id}
-          target={chatTargetInput(props)}
+          target={props.groupId ? { groupId: props.groupId } : { botId: props.botId }}
           canAnswer={props.canAnswer}
         />
       );
@@ -219,7 +218,7 @@ function MessageBubbleBody(props: ComponentProps<typeof MessageBubbleContent>) {
         // A saved running card is a background helper's; a live one belongs to this turn.
         stopHelper={
           first.kind === "subagent" && message.botId && !message.id.startsWith("subagent:")
-            ? { botId: message.botId, messageId: message.id, topicId: props.topicId }
+            ? { botId: message.botId, messageId: message.id }
             : undefined
         }
       />
@@ -274,8 +273,6 @@ const MessageBubbleContent = memo(function MessageBubbleContent({
   showBotSenderName: boolean;
   bots: MobileBot[];
   groupId?: string;
-  /** Set in a topic, so its cards answer and stop there. */
-  topicId?: string;
   message: MobileMessage;
   members?: MobileSnapshot["members"];
   canAnswer: boolean;

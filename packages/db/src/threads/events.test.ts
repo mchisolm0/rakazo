@@ -5691,11 +5691,7 @@ describe("clearThread", () => {
         deleteMany: vi.fn(async () => ({ count: 0 })),
         updateMany: vi.fn(async () => ({ count: 0 })),
       },
-      // The group's lock, then the chat's topics (a group has none).
-      $queryRaw: vi
-        .fn()
-        .mockResolvedValueOnce([{ id: "group-1" }])
-        .mockResolvedValue([]),
+      $queryRaw: vi.fn(async () => [{ id: "group-1" }]),
       externalEffect: { deleteMany: vi.fn(async () => ({ count: 0 })) },
       thread: {
         findMany: vi.fn(async () => []),
@@ -5751,12 +5747,8 @@ describe("clearThread", () => {
       expect.objectContaining({
         where: expect.objectContaining({
           OR: [
-            {
-              OR: [
-                { threadId: "thread-group" },
-                { trigger: "helper", sourceMessage: { threadId: "thread-group" } },
-              ],
-            },
+            { threadId: "thread-group" },
+            { trigger: "helper", sourceMessage: { threadId: "thread-group" } },
           ],
           spaceId: "workspace-1",
         }),

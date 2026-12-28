@@ -5,27 +5,23 @@ import type {
   LoginFieldInput,
   MessageBlock,
   MessageReaction,
-  TopicSummary,
 } from "@rakazo/contracts";
 import { canReactToThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
 import type { ChildBotBlock, PeerExchange } from "@rakazo/core";
 import {
   canMarkMessageUnread,
   copyableMessageText,
-  isFeedbackReceiptMessage,
   isPeerReceiptBlocks,
   liveMessageComposing,
   selectableMessageText,
-  speechFromBlocks,
 } from "@rakazo/core";
 import * as Clipboard from "expo-clipboard";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GestureResponderEvent, LayoutChangeEvent } from "react-native";
-import { Platform, Pressable, View } from "react-native";
+import { Platform, View } from "react-native";
 import Animated, { useReducedMotion, ZoomIn } from "react-native-reanimated";
 import type { MobileBot, MobileMessage, MobileSnapshot } from "../../lib/api/mobile-types";
 import { blockText } from "../../lib/api/mobile-types";
-import type { ImageArtifactPreviewTarget } from "../../lib/artifacts/artifact-gallery";
 import type { MobileArtifactTarget } from "../../lib/artifacts/artifact-open";
 import { useUiLocale } from "../../lib/i18n/i18n";
 import { canDoubleTapReact } from "../../lib/messages/double-tap";
@@ -36,21 +32,18 @@ import {
 } from "../../lib/messages/message-context-menu";
 import { hasQuotableText, messageHasInlineControls } from "../../lib/messages/message-presentation";
 import { messageRowLayout } from "../../lib/messages/message-row-layout";
-import { canSelectMessage } from "../../lib/messages/message-selection";
 import { selectableTextFromMarkdown } from "../../lib/messages/selectable-text";
 import type { UserBubble } from "../../lib/messages/user-bubble";
 import { useMobileTokens, useResolvedAppearance } from "../../lib/native/native";
-import { previewMessageText } from "../../lib/thread/thread-message-text";
 import { ThreadReadOnlyContext } from "../../lib/thread/thread-read-only";
 import { BotAvatar } from "../bots/bot-avatar";
+import type { ImageArtifactPreviewTarget } from "../media/image-artifact-viewer";
 import { presentMessageMenu } from "../messages/message-action-menu";
 import { MessageContextMenu } from "../messages/message-context-menu";
-import { NativeSymbol } from "../native/native-symbol";
 import type { MessageActionProps } from "./message-bubble";
 import { MessageBubble } from "./message-bubble";
 import { ReplyLine } from "./reply-line";
 import { TimeSeparator } from "./time-separator";
-import { TopicFooter } from "./topic-footer";
 import { UnreadDivider } from "./unread-divider";
 
 export type MessageRowActions = {
@@ -60,12 +53,8 @@ export type MessageRowActions = {
     opening: boolean,
   ) => void;
   reply: (message: MobileMessage) => void;
-  /** Opens the message's topic, starting it on first use. */
-  openTopic: (message: MobileMessage) => void;
   quote: (message: MobileMessage) => void;
   select: (text: string) => void;
-  startSelection: (message: MobileMessage) => void;
-  toggleSelection: (message: MobileMessage) => void;
   speak: (message: MobileMessage) => void;
   react: (message: MobileMessage, reaction: MessageReaction) => Promise<boolean>;
   markUnread: (message: MobileMessage) => void;
@@ -79,10 +68,7 @@ export type MessageRowActions = {
   openBot: (id: string, name: string) => void;
   openComputer: (id: string, name: string) => void;
   previewFile: (artifactId: string) => void;
-  previewImage: (
-    target: ImageArtifactPreviewTarget,
-    gallery?: readonly ImageArtifactPreviewTarget[],
-  ) => void;
+  previewImage: (target: ImageArtifactPreviewTarget) => void;
   jump: (messageId: string) => void;
   dismissChoice: (messageId: string, question: string) => void;
   openPeerChat: (peer: { peerBotId: string; peerBotName: string }) => void;
@@ -95,9 +81,7 @@ type MessageRowProps = {
   botId?: string;
   bubbleBotId: string;
   groupId?: string;
-  topicId?: string;
   botName?: string;
-  hideSenderLabel?: boolean;
   showBotSenderName: boolean;
   bots: MobileBot[];
   members?: MobileSnapshot["members"];
@@ -129,13 +113,6 @@ type MessageRowProps = {
   columnWidth: number;
   enableJump: boolean;
   index: number;
-  /** The message's topic, once it has one. */
-  topic?: TopicSummary;
-  /** A one-to-one bot chat offers Reply in Thread on its messages. */
-  canOpenTopic: boolean;
-  /** Messages are being chosen to copy together. */
-  selecting: boolean;
-  selected: boolean;
 };
 
 export const MessageRow = memo(function MessageRow({
@@ -144,9 +121,7 @@ export const MessageRow = memo(function MessageRow({
   botId,
   bubbleBotId,
   groupId,
-  topicId,
   botName,
-  hideSenderLabel,
   showBotSenderName,
   bots,
   members,
@@ -176,10 +151,6 @@ export const MessageRow = memo(function MessageRow({
   columnWidth,
   enableJump,
   index,
-  topic,
-  canOpenTopic,
-  selecting,
-  selected,
 }: MessageRowProps) {
   const tokens = useMobileTokens();
   const colorScheme = useResolvedAppearance();
@@ -223,24 +194,17 @@ export const MessageRow = memo(function MessageRow({
       hasQuotableText(message.role, message.blocks);
     const includeReact = !readOnly && canReactToThreadMessage(message);
     // The call already reads replies aloud; a second voice would talk over it.
-    const includeSpeak =
-      message.role === "bot" && !onCall && Boolean(speechFromBlocks(message.blocks));
+    const includeSpeak = message.role === "bot" && !onCall && Boolean(blockText(message));
     const includeSelect = messageText.trim().length > 0;
-    const includeSelectMessages = canSelectMessage(message);
     // Any sent message can be marked unread; the next open starts New at the first reply from it.
     const includeUnread = !readOnly && !markedUnread && canMarkMessageUnread(message);
     const reply = () => actions.reply(message);
-    const includeThread = canOpenTopic && !readOnly && !message.id.startsWith("progress:");
-    const openTopic = () => actions.openTopic(message);
     const quote = () => actions.quote(message);
     const speakMessage = () => actions.speak(message);
     const select = () =>
       actions.select(
-        message.role === "user" || isFeedbackReceiptMessage(message.blocks)
-          ? messageText
-          : selectableTextFromMarkdown(messageText),
+        message.role === "user" ? messageText : selectableTextFromMarkdown(messageText),
       );
-    const selectMessages = () => actions.startSelection(message);
     const copy = () => {
       const text = copyableMessageText(message);
       if (text) void Clipboard.setStringAsync(text).catch(() => undefined);
@@ -254,7 +218,6 @@ export const MessageRow = memo(function MessageRow({
     };
     const menuActions = [
       ...(!readOnly ? [{ name: "reply", text: t`Reply`, onPress: reply }] : []),
-      ...(includeThread ? [{ name: "thread", text: t`Reply in Thread`, onPress: openTopic }] : []),
       ...(includeUnread ? [{ name: "unread", text: t`Mark as unread`, onPress: markUnread }] : []),
       ...(includeQuote ? [{ name: "quote", text: t`Quote`, onPress: quote }] : []),
       ...(includeReact
@@ -278,9 +241,6 @@ export const MessageRow = memo(function MessageRow({
       ...(includeSpeak ? [{ name: "speak", text: t`Speak message`, onPress: speakMessage }] : []),
       ...(includeSelect ? [{ name: "select", text: t`Select text`, onPress: select }] : []),
       { name: "copy", text: t`Copy`, onPress: copy },
-      ...(includeSelectMessages
-        ? [{ name: "selectMessages", text: t`Select messages`, onPress: selectMessages }]
-        : []),
       ...(codeBlocks.length === 1
         ? [{ name: "copyCode", text: t`Copy code`, onPress: copyCode }]
         : []),
@@ -288,24 +248,20 @@ export const MessageRow = memo(function MessageRow({
     const menu = buildMessageContextMenu({
       labels: {
         reply: t`Reply`,
-        thread: t`Reply in Thread`,
         copy: t`Copy`,
         react: t`React`,
         quote: t`Quote`,
         speak: t`Speak message`,
         select: t`Select text`,
-        selectMessages: t`Select messages`,
         unread: t`Mark as unread`,
       },
       reactions: MESSAGE_REACTIONS,
       include: {
         reply: !readOnly,
-        thread: includeThread,
         quote: includeQuote,
         react: includeReact,
         speak: includeSpeak,
         select: includeSelect,
-        selectMessages: includeSelectMessages,
         unread: includeUnread,
       },
     });
@@ -324,16 +280,6 @@ export const MessageRow = memo(function MessageRow({
                     text: t`Reply`,
                     icon: "arrow-undo-outline" as const,
                     onPress: reply,
-                  },
-                ]
-              : []),
-            ...(includeThread
-              ? [
-                  {
-                    name: "thread",
-                    text: t`Reply in Thread`,
-                    icon: "chatbubbles-outline" as const,
-                    onPress: openTopic,
                   },
                 ]
               : []),
@@ -360,16 +306,6 @@ export const MessageRow = memo(function MessageRow({
           ],
           [
             { name: "copy", text: t`Copy`, icon: "copy-outline" as const, onPress: copy },
-            ...(includeSelectMessages
-              ? [
-                  {
-                    name: "selectMessages",
-                    text: t`Select messages`,
-                    icon: "checkmark-circle-outline" as const,
-                    onPress: selectMessages,
-                  },
-                ]
-              : []),
             ...(includeSelect
               ? [
                   {
@@ -416,12 +352,10 @@ export const MessageRow = memo(function MessageRow({
           return;
         }
         if (id === "reply") reply();
-        if (id === "thread") openTopic();
         if (id === "copy") copy();
         if (id === "quote") quote();
         if (id === "speak") speakMessage();
         if (id === "select") select();
-        if (id === "selectMessages") selectMessages();
         if (id === "unread") markUnread();
       },
       actionProps: {
@@ -440,7 +374,6 @@ export const MessageRow = memo(function MessageRow({
     actions,
     markedUnread,
     readOnly,
-    canOpenTopic,
     onCall,
     colorScheme,
     t,
@@ -450,14 +383,12 @@ export const MessageRow = memo(function MessageRow({
     optimisticLike,
   ]);
   const layout = messageRowLayout(message.blocks, { activityBotId, inGroup, columnWidth });
-  const choosable = selecting && canSelectMessage(message);
-  const selectionInset = choosable ? 30 : 0;
   return (
     <View
       key={message.id}
       onLayout={onLayout}
       style={{
-        backgroundColor: highlighted || selected ? tokens.muted : undefined,
+        backgroundColor: highlighted ? tokens.muted : undefined,
         marginTop: headerAdjacent ? 0 : 12,
         width: "100%",
       }}
@@ -467,8 +398,6 @@ export const MessageRow = memo(function MessageRow({
       <View
         style={{
           width: "100%",
-          // Room for the check mark, so it never sits on the bubble.
-          paddingStart: selectionInset,
           flexDirection: "row",
           alignItems: "flex-start",
           gap: 8,
@@ -490,10 +419,6 @@ export const MessageRow = memo(function MessageRow({
           </View>
         ) : null}
         <View
-          // Taps belong to the selection while messages are being chosen, not to links and buttons in them.
-          pointerEvents={selecting ? "none" : undefined}
-          importantForAccessibility={choosable ? "no-hide-descendants" : undefined}
-          accessibilityElementsHidden={choosable}
           style={{
             width: layout.width,
             maxWidth: layout.maxWidth,
@@ -526,11 +451,9 @@ export const MessageRow = memo(function MessageRow({
                 mentions={mentions}
                 botId={bubbleBotId}
                 groupId={groupId}
-                topicId={topicId}
                 message={message}
                 authorName={authorName}
                 botName={botName}
-                hideSenderLabel={hideSenderLabel}
                 showBotSenderName={showBotSenderName}
                 bots={bots}
                 members={members}
@@ -543,7 +466,6 @@ export const MessageRow = memo(function MessageRow({
                 onChoiceDismissed={onChoiceDismissed}
                 onPreviewFile={actions.previewFile}
                 onPreviewImage={actions.previewImage}
-                imageStackMaxWidth={layout.menuMaxWidth - selectionInset}
                 peerExchange={peerExchange}
                 onOpenPeerChat={actions.openPeerChat}
                 actionProps={actionProps}
@@ -586,28 +508,7 @@ export const MessageRow = memo(function MessageRow({
               ))}
             </View>
           ) : null}
-          {topic && topic.replyCount > 0 ? (
-            <TopicFooter topic={topic} onPress={() => actions.openTopic(message)} />
-          ) : null}
         </View>
-        {choosable ? (
-          <Pressable
-            accessibilityRole="checkbox"
-            accessibilityLabel={previewMessageText(message)}
-            accessibilityState={{ checked: selected }}
-            onPress={() => actions.toggleSelection(message)}
-            style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: 0 }}
-          >
-            <View style={{ position: "absolute", top: 4, start: 0 }}>
-              <NativeSymbol
-                ios={selected ? "checkmark.circle.fill" : "circle"}
-                android={selected ? "checkmark-circle" : "ellipse-outline"}
-                size={22}
-                color={selected ? tokens.primary : tokens.mutedForeground}
-              />
-            </View>
-          </Pressable>
-        ) : null}
       </View>
     </View>
   );
