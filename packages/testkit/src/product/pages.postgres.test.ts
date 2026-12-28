@@ -21,6 +21,7 @@ import type {
   ThreadSnapshot,
 } from "@rakazo/contracts";
 import {
+  MAX_SIDEBAR_PINS,
   PAGE_APP_API_PATH,
   PAGE_APP_TOKEN_PREFIX,
   SHARED_PAGE_PATH_PREFIX,
@@ -140,6 +141,80 @@ describePages("pages", () => {
     });
     return effect?.result as Record<string, unknown> | undefined;
   };
+
+  it("copies only a visible bot reply into a private page with a revocable link", async () => {
+    const owner = await signup(app, `reply-page-${stamp}@example.test`, "Owner");
+    const bot = await createBot(app, owner, "Charts");
+    const other = await createBot(app, owner, "Other");
+    const thread = await db().thread.findFirstOrThrow({ where: { botId: bot.id } });
+    const user = await db().message.create({
+      data: {
+        threadId: thread.id,
+        seq: 901,
+        role: "user",
+        blocks: [{ kind: "text", text: "private prompt" }],
+      },
+    });
+    const reply = await db().message.create({
+      data: {
+        threadId: thread.id,
+        seq: 902,
+        role: "bot",
+        botId: bot.id,
+        replyToMessageId: user.id,
+        blocks: [
+          { kind: "text", text: "Quarterly results" },
+          {
+            kind: "chart",
+            name: "sales",
+            spec: {
+              title: "Sales",
+              marks: [{ type: "barY", options: { x: "quarter", y: "sales" } }],
+            },
+            data: [{ quarter: "Q1", sales: 120 }],
+          },
+          {
+            kind: "file",
+            name: "private.csv",
+            mimeType: "text/csv",
+            size: 20,
+            artifactId: "private-file",
+          },
+          { kind: "text", text: '</script><script>alert("injected")</script>' },
+        ],
+      },
+    });
+    const route = "threads/createReplyPage";
+    for (const input of [
+      { botId: bot.id, messageId: user.id },
+      { botId: other.id, messageId: reply.id },
+    ]) {
+      expect((await raw(app, owner, route, input)).status).toBe(404);
+    }
+    const { pageId } = await rpc<{ pageId: string }>(app, owner, route, {
+      botId: bot.id,
+      messageId: reply.id,
+    });
+    const page = await rpc<PageDetail>(app, owner, "pages/get", { pageId, link: true });
+    expect(page).toMatchObject({
+      visibility: "private",
+      shareUrl: null,
+      botId: null,
+      groupId: null,
+    });
+    expect(page.code).toContain("Quarterly results");
+    expect(page.code).toContain("barY");
+    expect(page.code).toContain("Q1");
+    expect(page.code).not.toMatch(/private prompt|private-file|private.csv|<script>/);
+    const { shareUrl } = await rpc<{ shareUrl: string }>(app, owner, "pages/setVisibility", {
+      pageId,
+      visibility: "link",
+    });
+    const open = () => app.request(`${SHARED_PAGE_PATH_PREFIX}${shareUrl.slice(-43)}`);
+    expect((await open()).status).toBe(200);
+    await rpc(app, owner, "pages/setVisibility", { pageId, visibility: "private" });
+    expect((await open()).status).toBe(404);
+  });
 
   it("serves a page's pictures only to readers of a version that shows them", async () => {
     const reviewerEmail = `picture-reviewer-${stamp}@example.test`;
@@ -306,8 +381,8 @@ describePages("pages", () => {
       ...input,
       email: unknownEmail,
     });
-    expect(pendingGrant).toEqual({ id: expect.any(String), email: reviewerEmail });
-    expect(unknown).toEqual({ id: expect.any(String), email: unknownEmail });
+    expect(pendingGrant).toEqual({ id: expect.any(String), email: reviewerEmail, access: "view" });
+    expect(unknown).toEqual({ id: expect.any(String), email: unknownEmail, access: "view" });
     expect(await rpc(app, owner, "pageReviews/grants", input)).toEqual([pendingGrant, unknown]);
     expect((await raw(app, reviewer, "pageReviews/get", input)).status).toBe(404);
     await db().user.update({ where: { id: reviewerId }, data: { emailVerified: true } });
@@ -613,7 +688,7 @@ describePages("pages", () => {
     await rpc(app, owner, "aiConsent/revoke", { key: null });
     expect((await ask(owner)).status).toBe(403);
     await allow(reviewer);
-    const stored = await db().aiDataConsent.findFirstOrThrow({ where: { userId: reviewerId } });
+    const stored = await db().aiDataDecision.findFirstOrThrow({ where: { userId: reviewerId } });
     expect(stored.spaceId).not.toBe(
       (await db().page.findUniqueOrThrow({ where: { id: pageId } })).spaceId,
     );
@@ -902,6 +977,75 @@ describePages("pages", () => {
     ).toBe(400);
   });
 
+  it("shows the owner's bot the comments still open on the current version", async () => {
+    const reviewerEmail = `commenter-${stamp}@example.test`;
+    const owner = await signup(app, `commented-${stamp}@example.test`, "Author");
+    const reviewer = await signup(app, reviewerEmail, "Reviewer");
+    const bot = await createBot(app, owner, "Launch bot");
+    const savePage = async (args: Record<string, unknown>) => {
+      await sendAndWait(app, owner, bot.id, {
+        text: `call save_page with ${JSON.stringify(args)}`,
+      });
+      return (await lastResult(bot.id)) as { pageId: string };
+    };
+    const { pageId } = await savePage({ title: "Launch", source: page("Launch") });
+    await rpc(app, owner, "pages/setVisibility", { pageId, visibility: "people" });
+    await db().user.update({
+      where: { id: (await me(app, reviewer)).id },
+      data: { emailVerified: true },
+    });
+    await rpc(app, owner, "pageReviews/grant", { pageId, email: reviewerEmail });
+    const comment = (as: string, body: string) =>
+      rpc<{ id: string }>(app, as, "pageReviews/comment", {
+        pageId,
+        submissionId: randomUUID(),
+        version: 1,
+        section: "Launch",
+        sectionOccurrence: 0,
+        body,
+      });
+    const done = await comment(reviewer, "Fix the typo");
+    await comment(reviewer, "Add the date");
+    await comment(owner, "Shorten this");
+    await rpc(app, owner, "pageReviews/resolve", { pageId, commentId: done.id, resolved: true });
+
+    const open = { section: "Launch", sectionOccurrence: 1 };
+    expect(await savePage({ pageId })).toMatchObject({
+      openComments: [
+        { ...open, text: "Add the date", byOwner: false },
+        { ...open, text: "Shorten this", byOwner: true },
+      ],
+    });
+    // Saving a shared page would wait for approval.
+    await rpc(app, owner, "pages/setVisibility", { pageId, visibility: "private" });
+    await savePage({ pageId, source: page("Launch on Monday") });
+    expect(await savePage({ pageId })).not.toHaveProperty("openComments");
+  });
+
+  it("rolls back a page save when the requested sidebar pin would exceed capacity", async () => {
+    const cookie = await signup(app, `page-capacity-${stamp}@rakazo.test`, "Page Owner");
+    const bot = await createBot(app, cookie, "Builder");
+    const scope = await db().bot.findUniqueOrThrow({
+      where: { id: bot.id },
+      select: { spaceId: true, userId: true },
+    });
+    const pages = await db().page.createManyAndReturn({
+      data: Array.from({ length: MAX_SIDEBAR_PINS }, (_, i) => ({ ...scope, title: String(i) })),
+      select: { id: true },
+    });
+    await db().sidebarPin.createMany({
+      data: pages.map(({ id }, i) => ({ ...scope, pageId: id, position: i + 1 })),
+    });
+    await sendAndWait(app, cookie, bot.id, {
+      text: `call save_page with ${JSON.stringify({ title: "Overflow", source: page("Overflow"), pin: true })}`,
+    });
+    expect(await db().page.count({ where: scope })).toBe(MAX_SIDEBAR_PINS);
+    expect(await db().sidebarPin.count({ where: scope })).toBe(MAX_SIDEBAR_PINS);
+    expect(await lastResult(bot.id)).toMatchObject({
+      error: expect.stringContaining("sidebar pins"),
+    });
+  });
+
   it("saves, edits and guards pages through the bot's save_page", async () => {
     const cookie = await signup(app, `pages-${stamp}@rakazo.test`, "Page Owner");
     const bot = await createBot(app, cookie, "Reporter");
@@ -918,10 +1062,14 @@ describePages("pages", () => {
     ]);
     expect(await db().page.count({ where: { userId: (await me(app, cookie)).id } })).toBe(0);
 
-    await save({ title: "Weekly KPIs", source: page("First") });
+    await save({ title: "Weekly KPIs", source: page("First"), pin: true });
     const created = (await lastResult(bot.id)) as { pageId: string; version: number };
     expect(created).toMatchObject({ version: 1, title: "Weekly KPIs" });
     const { pageId } = created;
+
+    expect(await db().sidebarPin.count({ where: { pageId } })).toBe(1);
+    await save({ pageId, pin: false });
+    expect(await db().sidebarPin.count({ where: { pageId } })).toBe(0);
 
     // Edits apply together into one version, or not at all.
     await save({
@@ -1491,7 +1639,7 @@ describePages("pages", () => {
     ]);
   });
 
-  it("ends a member's shared pages with their account, and any link whose sealed token is gone", async () => {
+  it("ends a member's shared pages while they are out of the Space, with their account, and any link whose sealed token is gone", async () => {
     const ownerCookie = await signup(app, `pages-host-${stamp}@rakazo.test`, "Space Host");
     const host = await rpc<{ userId: string; spaceId: string }>(app, ownerCookie, "me");
     const space = await db().space.findUniqueOrThrow({
@@ -1533,6 +1681,18 @@ describePages("pages", () => {
     const read = (token: string) => app.request(`${SHARED_PAGE_PATH_PREFIX}${token}`);
     const leavers = await sharedBy(leaver.userId, "Leaver's page");
     const hosts = await sharedBy(host.userId, "Host's page");
+    expect((await read(leavers.token)).status).toBe(200);
+
+    // Nobody left in the Space could turn the link off, so it closes while its owner is out.
+    const membership = await db().spaceMember.findFirstOrThrow({
+      where: { spaceId: host.spaceId, userId: leaver.userId },
+    });
+    await db().spaceMember.delete({ where: { id: membership.id } });
+    expect((await read(leavers.token)).status).toBe(404);
+    await db().spaceMember.create({ data: membership });
+    await db().user.update({ where: { id: leaver.userId }, data: { deactivatedAt: new Date() } });
+    expect((await read(leavers.token)).status).toBe(404);
+    await db().user.update({ where: { id: leaver.userId }, data: { deactivatedAt: null } });
     expect((await read(leavers.token)).status).toBe(200);
 
     const deleted = await app.request("/api/auth/delete-user", {
@@ -1808,11 +1968,11 @@ describePages("pages", () => {
     expect(stored.versions).toEqual([{ title: "Budget" }]);
   });
 
-  it("pages through pinned then unpinned pages one at a time with no gap or repeat, and finds titles", async () => {
+  it("pages through sidebar-pinned then unpinned pages one at a time with no gap or repeat, and finds titles", async () => {
     const cookie = await signup(app, `pages-walk-${stamp}@rakazo.test`, "Walker");
     const owner = await rpc<{ userId: string; spaceId: string }>(app, cookie, "me");
     const at = (minute: number) => new Date(Date.UTC(2026, 9, 1, 12, minute));
-    const made = async (title: string, updatedAt: Date, pinnedAt: Date | null) =>
+    const made = async (title: string, updatedAt: Date, pinPosition: number | null) =>
       (
         await db().page.create({
           data: {
@@ -1820,35 +1980,42 @@ describePages("pages", () => {
             userId: owner.userId,
             title,
             updatedAt,
-            pinnedAt,
             versions: {
               create: { version: 1, title, source: page(title), code: pageViewerCode(page(title)) },
             },
+            ...(pinPosition === null
+              ? {}
+              : {
+                  sidebarPins: {
+                    create: { spaceId: owner.spaceId, userId: owner.userId, position: pinPosition },
+                  },
+                }),
           },
         })
       ).id;
-    // Two pinned, then three unpinned of which two share one updatedAt.
+    // Two pinned in sidebar order, then three unpinned of which two share one updatedAt.
     const order = [
-      await made("Pinned later", at(1), at(9)),
-      await made("Pinned first", at(8), at(5)),
+      await made("Pinned first", at(1), 1024),
+      await made("Pinned second", at(8), 2048),
       await made("Newest", at(7), null),
     ];
     const tied = [await made("Tie A", at(3), null), await made("Tie B", at(3), null)];
     order.push(...tied.sort().reverse(), await made("Zeta oldest", at(2), null));
 
     const walked: string[] = [];
+    const pinned: string[] = [];
     let cursor: string | null = null;
     do {
-      const step: { items: { id: string }[]; nextCursor: string | null } = await rpc(
-        app,
-        cookie,
-        "pages/list",
-        { limit: 1, ...(cursor ? { cursor } : {}) },
-      );
+      const step: {
+        items: { id: string; pinned: boolean }[];
+        nextCursor: string | null;
+      } = await rpc(app, cookie, "pages/list", { limit: 1, ...(cursor ? { cursor } : {}) });
       walked.push(...step.items.map((item) => item.id));
+      pinned.push(...step.items.filter((item) => item.pinned).map((item) => item.id));
       cursor = step.nextCursor;
     } while (cursor && walked.length < 20);
     expect(walked).toEqual(order);
+    expect(pinned).toEqual(order.slice(0, 2));
 
     const found = await rpc<{ items: { title: string }[] }>(app, cookie, "pages/list", {
       query: "zETA",
@@ -1930,9 +2097,8 @@ describePages("pages", () => {
       method: "PUT",
       body: JSON.stringify({ abilities: ["ask", "notify"] }),
     });
-    expect(await approved.json()).toEqual({ approved: ["ask", "notify"] });
-    // Approved, but this version never calls askBot, so nothing reaches the chat.
-    expect((await question()).status).toBe(403);
+    expect(await approved.json()).toEqual({ approved: [] });
+    expect(await (await call()).json()).toMatchObject({ approved: [] });
 
     // The token names one page: nothing in it reaches the owner's other pages or session routes.
     const forged = `${PAGE_APP_TOKEN_PREFIX}${"x".repeat(43)}`;
@@ -1960,6 +2126,82 @@ describePages("pages", () => {
     });
     await rpc(app, owner, "pages/remove", { pageId });
     expect((await call("", {}, again.token)).status).toBe(401);
+  });
+
+  it("keeps an existing app's approval when a new page version adds an ability", async () => {
+    const owner = await signup(app, `app-upgrade-${stamp}@example.test`, "Owner");
+    const bot = await createBot(app, owner, "Upgrade bot");
+    const source =
+      'const App = () => <Page title="Updates"><Button label="Notify" onClick={() => notify("Ready")} /></Page>;\nexport default App;\n';
+    await sendAndWait(app, owner, bot.id, {
+      text: `call save_page with ${JSON.stringify({ title: "Updates", source })}`,
+    });
+    const { pageId } = (await lastResult(bot.id)) as { pageId: string };
+    const installed = await rpc<PageAppInstall>(app, owner, "pageApps/install", {
+      pageId,
+      abilities: ["notify"],
+    });
+    await sendAndWait(app, owner, bot.id, {
+      text: `call save_page with ${JSON.stringify({
+        pageId,
+        source: source.replace(
+          "</Page>",
+          '<Button label="Ask" onClick={() => askBot("Next?")} /></Page>',
+        ),
+      })}`,
+    });
+    const headers = {
+      authorization: `Bearer ${installed.token}`,
+      "content-type": "application/json",
+    };
+    const view = await app.request(PAGE_APP_API_PATH, { headers });
+    expect(await view.json()).toMatchObject({
+      appId: installed.appId,
+      approved: ["notify"],
+      page: { version: 2, abilities: ["ask", "notify"] },
+    });
+    const updated = await app.request(`${PAGE_APP_API_PATH}/abilities`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ abilities: ["notify", "ask"] }),
+    });
+    expect(await updated.json()).toEqual({ approved: ["ask", "notify"] });
+    expect(
+      await db().pageApp.findUnique({
+        where: { id: installed.appId },
+        select: { abilities: true },
+      }),
+    ).toEqual({ abilities: ["ask", "notify"] });
+  });
+
+  it("installs with the version that wins a concurrent publication", async () => {
+    const owner = await signup(app, `app-install-version-${stamp}@example.test`, "Owner");
+    const bot = await createBot(app, owner, "Install bot");
+    const source =
+      'const App = () => <Page title="Plan"><Button label="Ask" onClick={() => askBot("Next?")} /></Page>;\nexport default App;\n';
+    await sendAndWait(app, owner, bot.id, {
+      text: `call save_page with ${JSON.stringify({ title: "Plan", source })}`,
+    });
+    const { pageId } = (await lastResult(bot.id)) as { pageId: string };
+    const { installing } = await holdingPageRow(pageId, async (waitFor, tx) => {
+      const installing = rpc<PageAppInstall>(app, owner, "pageApps/install", {
+        pageId,
+        abilities: ["ask"],
+      });
+      await waitFor(1);
+      await tx.pageVersion.create({
+        data: { pageId, version: 2, title: "Plan", source: page("Plan"), code: "" },
+      });
+      await tx.page.update({ where: { id: pageId }, data: { currentVersion: 2 } });
+      return { installing };
+    });
+    const installed = await installing;
+    expect(
+      await db().pageApp.findUnique({
+        where: { id: installed.appId },
+        select: { abilities: true },
+      }),
+    ).toEqual({ abilities: [] });
   });
 
   it("ends an installed app with the sign-in that installed it", async () => {
@@ -2007,6 +2249,66 @@ describePages("pages", () => {
       .filter(Boolean)
       .map((line) => JSON.parse(line) as PageAskEvent);
     expect(events.at(-1)).toMatchObject({ kind: "answer", text: expect.any(String) });
+  });
+
+  it("starts a Page's routine once, recovers that run after the Page changes, and asks again when a skill changed", async () => {
+    const owner = await signup(app, `page-runner-${stamp}@example.test`, "Runner");
+    const bot = await createBot(app, owner, "Run bot");
+    const skill = (body: string) => `---\nname: garden\ndescription: Waters\n---\n\n${body}\n`;
+    const { id: skillId } = await rpc<{ id: string }>(app, owner, "agentSkills/create", {
+      content: skill("Water the beds."),
+    });
+    const routine = await rpc<{ id: string }>(app, owner, "routines/create", {
+      botId: bot.id,
+      name: "Refresh",
+      prompt: "@garden now",
+      crons: ["0 9 * * 1"],
+      timezone: "UTC",
+      notify: false,
+      active: false,
+    });
+    const source = page("Garden");
+    await sendAndWait(app, owner, bot.id, {
+      text: `call save_page with ${JSON.stringify({ title: "Garden", source })}`,
+    });
+    const { pageId } = (await lastResult(bot.id)) as { pageId: string };
+    const confirm = async (version: number) => {
+      const target = { pageId, version, routineId: routine.id };
+      const { revision } = await rpc<{ revision: string }>(
+        app,
+        owner,
+        "pages/routineAction",
+        target,
+      );
+      return (clientNonce: string) => ({ ...target, revision, clientNonce });
+    };
+
+    const first = await confirm(1);
+    const nonce = randomUUID();
+    const started = await rpc<{ runId: string }>(app, owner, "routines/runFromPage", first(nonce));
+    await db().page.update({
+      where: { id: pageId },
+      data: {
+        currentVersion: 2,
+        versions: { create: { title: "Garden", source, code: pageViewerCode(source), version: 2 } },
+      },
+    });
+    // The reply was lost and the Page was published again: the retry still finds its run.
+    await expect(rpc(app, owner, "routines/runFromPage", first(nonce))).resolves.toMatchObject({
+      runId: started.runId,
+    });
+    // A new run for the old version is refused.
+    expect((await raw(app, owner, "routines/runFromPage", first(randomUUID()))).status).toBe(409);
+
+    // Editing a skill the prompt names changes what would run, so the confirmation is stale.
+    const second = await confirm(2);
+    await rpc(app, owner, "agentSkills/update", {
+      skillId,
+      content: skill("Water nothing."),
+    });
+    expect((await raw(app, owner, "routines/runFromPage", second(randomUUID()))).status).toBe(409);
+    const third = await confirm(2);
+    await rpc(app, owner, "routines/runFromPage", third(randomUUID()));
   });
 });
 

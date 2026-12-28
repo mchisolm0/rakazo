@@ -10,11 +10,17 @@ import type { ApprovalRuleChoice } from "@rakazo/core";
 import {
   APPROVAL_RULE_EFFECTS,
   approvalRuleApplies,
+  approvalRuleChoiceGroups,
   approvalRuleChoices,
   approvalRuleEffectChoices,
-  approvalRuleLabel,
+  approvalRulePath,
+  awayModeChoices,
+  effectiveAwayMode,
+  nextAwayModeForModeChange,
+  withSavedApprovalRule,
 } from "@rakazo/core";
 import { writeSaved } from "@rakazo/core/query";
+import { approvalRuleTitle } from "@rakazo/i18n/approval-action";
 import {
   Button,
   Command,
@@ -28,6 +34,7 @@ import {
   SectionHeading,
   ToggleGroup,
   ToggleGroupItem,
+  toast,
 } from "@rakazo/ui-web";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
@@ -36,10 +43,12 @@ import { useSave, useSpaceQueries } from "../../lib/query/query";
 import type { RpcClient } from "../../lib/query/rpc";
 import { errorText } from "../../lib/query/user-error";
 import { SpendingLimitSettings } from "../billing/SpendingLimitSettings";
+import { Notice } from "../Notice";
 import { SettingsGroup, SettingsRow } from "./SettingsRows";
 
 type Change =
-  | { kind: "mode"; mode: ApprovalMode }
+  | { kind: "mode"; mode: ApprovalMode; awayMode?: ApprovalMode }
+  | { kind: "awayMode"; awayMode: ApprovalMode }
   | { kind: "rule"; rule: Pick<ActionApprovalRule, "effect" | "matchKind" | "matchValue"> }
   | { kind: "remove"; rule: ActionApprovalRule };
 
@@ -55,10 +64,22 @@ export function ApprovalRulesSettings({ scope }: { scope: SettingsScope }) {
   const autoReview = autoReviewQuery.data ?? null;
   const loading = rulesQuery.isPending || autoReviewQuery.isPending;
   const loadFailed = rulesQuery.error ?? autoReviewQuery.error;
+  const failures: Record<Change["kind"], string> = {
+    mode: t`Could not save Auto Review`,
+    awayMode: t`Could not save Auto Review`,
+    rule: t`Could not save rule`,
+    remove: t`Could not remove rule`,
+  };
   const change = useSave({
+    onFailed: (error, next: Change) => toast.error(errorText(error, failures[next.kind])),
     save: async (next: Change, rpc) => {
       if (next.kind === "mode") {
-        return setAutoReview(await rpc.autoReview.set({ scope, mode: next.mode }));
+        return setAutoReview(
+          await rpc.autoReview.set({ scope, mode: next.mode, awayMode: next.awayMode }),
+        );
+      }
+      if (next.kind === "awayMode") {
+        return setAutoReview(await rpc.autoReview.set({ scope, awayMode: next.awayMode }));
       }
       if (next.kind === "rule") return putRule(next.rule, rpc);
       await rpc.approvalRules.remove({ scope, id: next.rule.id });
@@ -66,23 +87,27 @@ export function ApprovalRulesSettings({ scope }: { scope: SettingsScope }) {
     },
   });
   const saving = change.pending;
-  const failures: Record<Change["kind"], string> = {
-    mode: t`Could not save Auto Review`,
-    rule: t`Could not save rule`,
-    remove: t`Could not remove rule`,
+  const modeLabels: Record<ApprovalMode, string> = {
+    never: t`Never ask`,
+    auto: t`Auto`,
+    ask: t`Ask`,
   };
-  const actionError =
-    change.error && change.input ? errorText(change.error, failures[change.input.kind]) : null;
-  const error =
-    actionError ?? (loadFailed ? errorText(loadFailed, t`Could not load approval rules`) : null);
   const modes: Array<{ mode: ApprovalMode; label: string }> = [
-    { mode: "never", label: t`Never ask` },
+    { mode: "never", label: modeLabels.never },
     // Auto needs an approval model; it stays listed while chosen so the choice is visible.
     ...(autoReview?.checkerAvailable || autoReview?.mode === "auto"
-      ? [{ mode: "auto" as const, label: t`Auto` }]
+      ? [{ mode: "auto" as const, label: modeLabels.auto }]
       : []),
-    { mode: "ask", label: t`Ask` },
+    { mode: "ask", label: modeLabels.ask },
   ];
+  const resolvedAwayMode = autoReview
+    ? effectiveAwayMode(autoReview.mode, autoReview.awayMode)
+    : null;
+  const awayChoices = autoReview
+    ? awayModeChoices(autoReview.mode, autoReview.checkerAvailable, resolvedAwayMode).map(
+        (mode) => ({ mode, label: modeLabels[mode] }),
+      )
+    : [];
 
   function setRules(update: (current: ActionApprovalRule[]) => ActionApprovalRule[]) {
     return writeSaved(queryClient, queries.approvalRules.list.queryKey({ input }), (current) =>
@@ -105,15 +130,7 @@ export function ApprovalRulesSettings({ scope }: { scope: SettingsScope }) {
       matchKind: rule.matchKind,
       matchValue: rule.matchValue,
     });
-    // Saving replaces any other effect on the same match.
-    await setRules((current) => [
-      ...current.filter(
-        (other) =>
-          other.matchKind !== saved.matchKind ||
-          other.matchValue.toLowerCase() !== saved.matchValue.toLowerCase(),
-      ),
-      saved,
-    ]);
+    await setRules((current) => withSavedApprovalRule(current, saved));
   }
 
   const modeDetail =
@@ -121,11 +138,13 @@ export function ApprovalRulesSettings({ scope }: { scope: SettingsScope }) {
       ? t`Add a model in Settings to use this.`
       : autoReview?.mode === "auto"
         ? t`A model approves routine actions and asks you about the rest.`
-        : autoReview?.mode === "never"
-          ? t`Asks only before purchases and the first use of your computer. Only Block rules apply.`
-          : autoReview?.mode === "ask"
-            ? t`Asks before sending, spending or changing anything in your apps.`
-            : null;
+        : autoReview?.mode === "never" && resolvedAwayMode !== "never"
+          ? t`In your chats, asks only before purchases and the first use of your computer.`
+          : autoReview?.mode === "never"
+            ? t`Asks only before purchases and the first use of your computer. Only Block rules apply.`
+            : autoReview?.mode === "ask"
+              ? t`Asks before sending, spending or changing anything in your apps.`
+              : null;
   const groupTitles: Record<ActionApprovalRule["effect"], string> = {
     always_allow: t`Always allow`,
     require_approval: t`Always ask`,
@@ -144,8 +163,19 @@ export function ApprovalRulesSettings({ scope }: { scope: SettingsScope }) {
               data-testid="approval-mode"
               value={autoReview ? [autoReview.mode] : []}
               onValueChange={([next]) => {
-                if (next && next !== autoReview?.mode)
-                  change.run({ kind: "mode", mode: next as ApprovalMode });
+                if (next && autoReview && next !== autoReview.mode) {
+                  const nextMode = next as ApprovalMode;
+                  change.run({
+                    kind: "mode",
+                    mode: nextMode,
+                    awayMode: nextAwayModeForModeChange(
+                      autoReview.mode,
+                      autoReview.awayMode,
+                      nextMode,
+                      autoReview.checkerAvailable,
+                    ),
+                  });
+                }
               }}
               disabled={loading || saving || !autoReview}
               spacing={1}
@@ -164,6 +194,37 @@ export function ApprovalRulesSettings({ scope }: { scope: SettingsScope }) {
             <p className="mt-1 text-body-sm text-muted-foreground">{modeDetail}</p>
           ) : null}
         </SettingsRow>
+        {awayChoices.length > 0 ? (
+          <SettingsRow
+            label={<Trans>When you’re away</Trans>}
+            control={
+              <ToggleGroup
+                aria-label={t`When you’re away`}
+                data-testid="approval-away-mode"
+                value={resolvedAwayMode ? [resolvedAwayMode] : []}
+                onValueChange={([next]) => {
+                  if (next && next !== resolvedAwayMode) {
+                    change.run({ kind: "awayMode", awayMode: next as ApprovalMode });
+                  }
+                }}
+                disabled={loading || saving || !autoReview}
+                spacing={1}
+                variant="segmented"
+                size="sm"
+              >
+                {awayChoices.map(({ mode, label }) => (
+                  <ToggleGroupItem key={mode} value={mode}>
+                    {label}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            }
+          >
+            <p className="mt-1 text-body-sm text-muted-foreground">
+              <Trans>Routines, webhooks, and messages from others.</Trans>
+            </p>
+          </SettingsRow>
+        ) : null}
       </SettingsGroup>
       {/* Spending is the person's own across every Space, so it is set with the account's approvals. */}
       {scope === "account" ? <SpendingLimitSettings /> : null}
@@ -188,8 +249,8 @@ export function ApprovalRulesSettings({ scope }: { scope: SettingsScope }) {
           {groups.map(({ effect, title }) => {
             const matching = rules.filter((rule) => rule.effect === effect);
             if (matching.length === 0) return null;
-            // Never ask runs everything a block does not stop, so these rules wait for another mode.
-            const unused = !approvalRuleApplies(autoReview?.mode, effect);
+            // Never ask runs everything a block does not stop, unless away runs use Auto or Ask.
+            const unused = !approvalRuleApplies(autoReview?.mode, effect, resolvedAwayMode);
             return (
               <div
                 key={effect}
@@ -197,38 +258,43 @@ export function ApprovalRulesSettings({ scope }: { scope: SettingsScope }) {
                 className={unused ? "opacity-50" : undefined}
               >
                 <SettingsGroup title={title} data-testid={`approval-rules-${effect}`}>
-                  {matching.map((rule) => (
-                    <SettingsRow
-                      key={rule.id}
-                      label={approvalRuleLabel(rule)}
-                      control={
-                        <RuleControls
-                          rule={rule}
-                          disabled={saving}
-                          onEffect={(effect) =>
-                            change.run({ kind: "rule", rule: { ...rule, effect } })
-                          }
-                          onRemove={() => change.run({ kind: "remove", rule })}
-                        />
-                      }
-                    />
-                  ))}
+                  {matching.map((rule) => {
+                    const path = approvalRulePath(rule);
+                    return (
+                      <SettingsRow
+                        key={rule.id}
+                        label={approvalRuleTitle(rule)}
+                        control={
+                          <RuleControls
+                            rule={rule}
+                            disabled={saving}
+                            onEffect={(effect) =>
+                              change.run({ kind: "rule", rule: { ...rule, effect } })
+                            }
+                            onRemove={() => change.run({ kind: "remove", rule })}
+                          />
+                        }
+                      >
+                        {path ? (
+                          <p className="break-all text-body-sm text-muted-foreground">{path}</p>
+                        ) : null}
+                      </SettingsRow>
+                    );
+                  })}
                 </SettingsGroup>
               </div>
             );
           })}
         </div>
       </section>
-      {error ? (
-        <p role="alert" className="text-body-sm text-destructive">
-          {error}
-        </p>
+      {loadFailed ? (
+        <Notice tone="error">{errorText(loadFailed, t`Could not load approval rules`)}</Notice>
       ) : null}
     </div>
   );
 }
 
-/** A searchable list of the tools a rule can name, so nobody types a tool's name. */
+/** A searchable list of tools and shell commands a rule can name. */
 function AddRulePicker({
   choices,
   disabled,
@@ -244,19 +310,11 @@ function AddRulePicker({
   const { query, setQuery, visible } = useListSearch(choices, {
     text: (choice) => [choice.label, choice.matchValue],
   });
-  const item = (choice: ApprovalRuleChoice) => (
-    <CommandItem
-      key={`${choice.matchKind}:${choice.matchValue}`}
-      value={`${choice.matchKind}:${choice.matchValue}`}
-      onSelect={() => {
-        setOpen(false);
-        setQuery("");
-        onPick(choice);
-      }}
-    >
-      {choice.label}
-    </CommandItem>
-  );
+  const groups = approvalRuleChoiceGroups(visible);
+  const headings: Record<ApprovalRuleChoice["matchKind"], string> = {
+    command: t`Shell commands`,
+    tool: t`Tools`,
+  };
   return (
     <Popover
       open={open}
@@ -273,22 +331,41 @@ function AddRulePicker({
         <Trans>Add rule</Trans>
       </PopoverTrigger>
       <PopoverContent initialFocus={searchRef} className="w-72 gap-0 p-0" align="end">
-        <Command label={t`Search tools`} shouldFilter={false}>
+        <Command label={t`Search tools or commands`} shouldFilter={false}>
           <ListSearchInput
             command
             inputRef={searchRef}
             query={query}
             setQuery={setQuery}
-            label={t`Search tools`}
-            placeholder={t`Search`}
+            label={t`Search tools or commands`}
+            placeholder={t`Search tools or commands`}
           />
-          <CommandList label={t`Tools`}>
-            {visible.length === 0 ? (
+          <CommandList label={t`Tools and commands`}>
+            {groups.length === 0 ? (
               <p className="py-6 text-center text-body-sm text-muted-foreground">
                 <Trans>No matches</Trans>
               </p>
             ) : null}
-            <CommandGroup>{visible.map(item)}</CommandGroup>
+            {groups.map((group) => (
+              <CommandGroup key={group.kind} heading={headings[group.kind]}>
+                {group.choices.map((choice) => {
+                  const key = `${choice.matchKind}:${choice.matchValue}`;
+                  return (
+                    <CommandItem
+                      key={key}
+                      value={key}
+                      onSelect={() => {
+                        setOpen(false);
+                        setQuery("");
+                        onPick(choice);
+                      }}
+                    >
+                      {choice.label}
+                    </CommandItem>
+                  );
+                })}
+              </CommandGroup>
+            ))}
           </CommandList>
         </Command>
       </PopoverContent>
@@ -309,7 +386,7 @@ function RuleControls({
   onRemove: () => void;
 }) {
   const { t } = useLingui();
-  const label = approvalRuleLabel(rule);
+  const label = approvalRuleTitle(rule);
   const effects = approvalRuleEffectChoices(rule);
   const options: Record<ActionApprovalRule["effect"], string> = {
     always_allow: t`Allow`,
@@ -339,10 +416,9 @@ function RuleControls({
         </ToggleGroup>
       )}
       <Button
-        variant="ghost"
+        variant="destructive-ghost"
         size="icon"
         aria-label={t`Remove ${label}`}
-        className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive active:bg-destructive/20 dark:hover:bg-destructive/20 dark:active:bg-destructive/30"
         disabled={disabled}
         onClick={onRemove}
       >

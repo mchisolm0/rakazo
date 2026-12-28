@@ -10,7 +10,13 @@ import {
   routineCopy,
   routineDraftEndsAt,
   routineEndUpdate,
+  routinePreferenceUpdate,
+  routineSubscriptionUpdate,
+  zonedDateTime,
 } from "@rakazo/core";
+import type { BotChatConnection } from "@rakazo/core/messaging-providers";
+import { botChatApps, routineMessagingApp } from "@rakazo/core/messaging-providers";
+import { toast } from "@rakazo/ui-web";
 import type { ComponentProps, Dispatch, RefObject, SetStateAction } from "react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { REVEAL_MS } from "../../components/vault/VaultItemDetail";
@@ -23,9 +29,11 @@ import type { RoutineDraftState } from "../../lib/routines/routine-draft";
 import {
   draftStateFromRoutine,
   emptyRoutineDraftState,
+  eventFiltersFromDraft,
   routineDefaults,
   routineDraftEventTriggered,
   routineNeedsOneShotArm,
+  subscriptionsFromDraft,
   watchFromDraft,
 } from "../../lib/routines/routine-draft";
 import type { RoutineEditor } from "../routines/RoutineEditor";
@@ -41,7 +49,10 @@ export function useRoutineEditor({
   refreshThread,
   openGroup,
   setPanel,
-  messageProviders,
+  onConnectApps,
+  messagingIdentities,
+  chatConnections,
+  messagingProviders,
 }: {
   rpc: ReturnType<typeof createSpaceRpc>;
   active: Bot | undefined;
@@ -49,11 +60,16 @@ export function useRoutineEditor({
   timezone: string | null | undefined;
   /** The deployment's published inbound origin; unset means the app's own. */
   inboundOrigin?: string;
-  messageProviders: string[];
+  /** The person's chat apps and the bots each reaches. */
+  messagingIdentities?: BotChatConnection[];
+  chatConnections: BotChatConnection[];
+  /** The chat apps this server receives now. */
+  messagingProviders: string[];
   setBots: Dispatch<SetStateAction<Bot[]>>;
   refreshThread: (botId: string) => Promise<ThreadSnapshot>;
   openGroup: (groupId: string) => void;
   setPanel: (panel: Panel) => void;
+  onConnectApps?: () => void;
 }) {
   const { t } = useLingui();
   const [routineDraft, setRoutineDraft] = useState<RoutineDraftState>(emptyRoutineDraftState());
@@ -143,6 +159,7 @@ export function useRoutineEditor({
   }
   const routineRunPending = useRef(false);
   const addSkillRoutine = useCallback((name: string, prompt: string) => {
+    leaveRoutine();
     setRoutineDraft({ ...emptyRoutineDraftState(), name, prompt });
     setRevealedWebhookSecrets({});
     setEditingRoutine(null);
@@ -150,20 +167,13 @@ export function useRoutineEditor({
   }, []);
 
   function restoreRoutine(routine: Routine | null) {
+    leaveRoutine();
     setEditingRoutine(routine);
     setRoutineDraft(routine ? draftStateFromRoutine(routine) : emptyRoutineDraftState());
     setRevealedWebhookSecrets({});
-  }
-  function editRoutine(routine: Routine) {
-    setRoutineDraft(draftStateFromRoutine(routine));
-    setRevealedWebhookSecrets({});
-    setEditingRoutine(routine);
   }
   function startRoutine(routine?: Routine) {
-    setRoutineDraft(routine ? draftStateFromRoutine(routine) : emptyRoutineDraftState());
-    setRevealedWebhookSecrets({});
-    setEditingRoutine(routine ?? null);
-    setRoutineError(null);
+    restoreRoutine(routine ?? null);
     setPanel("routine");
   }
   function resetRoutineTarget() {
@@ -173,6 +183,23 @@ export function useRoutineEditor({
   function leaveRoutine() {
     routineSaveRequest.current += 1;
     setRoutineError(null);
+  }
+  async function runRoutine(routine: Routine, onError: (message: string) => void) {
+    if (routineRunPending.current) return;
+    routineRunPending.current = true;
+    setRunningRoutine(true);
+    try {
+      const { groupId } = await rpc.routines.testRun({ routineId: routine.id });
+      // A group routine runs in its group; follow it there unless they've moved on.
+      if (activeBotId.current !== routine.botId) return;
+      if (groupId) openGroup(groupId);
+      else await refreshThread(routine.botId);
+    } catch (error) {
+      onError(errorText(error, t`Could not run routine`));
+    } finally {
+      routineRunPending.current = false;
+      setRunningRoutine(false);
+    }
   }
   const editorProps = active
     ? ({
@@ -187,7 +214,8 @@ export function useRoutineEditor({
           configured: active.webhookConfigured || Boolean(routineWebhookSecret),
         },
         githubPath: appBotInboundUrl(inboundOrigin, active.id, "github"),
-        messageProviders,
+        messagingApp: routineMessagingApp(active.id, messagingIdentities),
+        messageProviders: botChatApps(active.id, chatConnections, messagingProviders),
         saving: savingRoutine,
         running: runningRoutine,
         error: routineError,
@@ -244,7 +272,25 @@ export function useRoutineEditor({
             setRoutineError(watchResult.error);
             return;
           }
-          const watch = watchResult?.watch ?? null;
+
+          const conditions = eventFiltersFromDraft(routineDraft);
+          if ("error" in conditions) {
+            setRoutineError(conditions.error);
+            return;
+          }
+          const watch = watchResult
+            ? {
+                ...watchResult.watch,
+                ...(conditions.edited || conditions.filters.watch
+                  ? { filter: conditions.filters.watch ?? null }
+                  : {}),
+              }
+            : null;
+          const builtSubscriptions = subscriptionsFromDraft(routineDraft, conditions.filters);
+          if ("error" in builtSubscriptions) {
+            setRoutineError(builtSubscriptions.error);
+            return;
+          }
           const saveRequest = ++routineSaveRequest.current;
           routineSavePending.current = true;
           setSavingRoutine(true);
@@ -278,13 +324,15 @@ export function useRoutineEditor({
               const armOneShot = routineNeedsOneShotArm(targetRoutine, crons);
               let runAt: string | undefined;
               if (armOneShot) {
+                const current =
+                  routineSaveRequest.current === saveRequest && activeBotId.current === targetBotId;
                 if (!routineDraft.runAtLocal) {
-                  setRoutineError(t`Add a run time for this one-shot.`);
+                  if (current) setRoutineError(t`Add a run time for this one-shot.`);
                   return;
                 }
-                const parsed = new Date(routineDraft.runAtLocal);
-                if (!Number.isFinite(parsed.getTime()) || parsed.getTime() <= Date.now()) {
-                  setRoutineError(t`Run time must be in the future.`);
+                const parsed = zonedDateTime(routineDraft.runAtLocal, targetRoutine.timezone);
+                if (!parsed || parsed.getTime() <= Date.now()) {
+                  if (current) setRoutineError(t`Run time must be in the future.`);
                   return;
                 }
                 runAt = parsed.toISOString();
@@ -301,11 +349,20 @@ export function useRoutineEditor({
                 ...(armOneShot || routineDraft.active !== targetRoutine.active
                   ? { active: armOneShot ? true : routineDraft.active }
                   : {}),
-                webhookEnabled: routineDraft.webhookEnabled,
-                githubEnabled: routineDraft.githubEnabled,
-                messageProvider: routineDraft.messageProvider,
-                emailSenders: routineDraft.emailSenders,
+                ...(conditions.edited ||
+                JSON.stringify(targetRoutine.subscriptions) !==
+                  JSON.stringify(builtSubscriptions.subscriptions)
+                  ? routineSubscriptionUpdate(targetRoutine, builtSubscriptions.subscriptions)
+                  : {}),
+                ...(conditions.edited
+                  ? {
+                      eventFilters: conditions.filters.watch
+                        ? { watch: conditions.filters.watch }
+                        : {},
+                    }
+                  : {}),
                 watch,
+                ...routinePreferenceUpdate(routineDraft, targetRoutine),
                 ...(routineDraft.inChat !== targetRoutine.inChat
                   ? { inChat: routineDraft.inChat }
                   : {}),
@@ -334,12 +391,13 @@ export function useRoutineEditor({
                 timezone: createTimezone,
                 active: routineDraft.active,
                 notify: true,
-                webhookEnabled: routineDraft.webhookEnabled,
-                githubEnabled: routineDraft.githubEnabled,
-                messageProvider: routineDraft.messageProvider,
-                emailSenders: routineDraft.emailSenders,
+                subscriptions: builtSubscriptions.subscriptions,
+                ...(conditions.filters.watch
+                  ? { eventFilters: { watch: conditions.filters.watch } }
+                  : {}),
                 watch,
                 inChat: routineDraft.inChat,
+                sendToMessagingApp: routineDraft.sendToMessagingApp,
                 endsAt: routineDraftEndsAt(routineDraft.endsOn, repeats, createTimezone),
                 ...routineModel,
               });
@@ -386,7 +444,13 @@ export function useRoutineEditor({
           try {
             const saved = await rpc.routines.update({ routineId: targetRoutine.id, active: on });
             if (routineSaveRequest.current === saveRequest && activeBotId.current === targetBotId) {
-              setEditingRoutine(saved);
+              // Toggling does not refresh the draft, so keep its original subscription snapshot.
+              setEditingRoutine({
+                ...targetRoutine,
+                active: saved.active,
+                nextRunAt: saved.nextRunAt,
+                lastRunAt: saved.lastRunAt,
+              });
               setRoutineDraft((current) => ({ ...current, active: saved.active }));
             }
           } catch (error) {
@@ -400,7 +464,9 @@ export function useRoutineEditor({
             routineSavePending.current = false;
             setSavingRoutine(false);
           }
-          await refreshThread(targetBotId).catch(() => undefined);
+          if (activeBotId.current === targetBotId) {
+            await refreshThread(targetBotId).catch(() => undefined);
+          }
         },
         onCopy: () => {
           if (!editingRoutine) return;
@@ -411,30 +477,12 @@ export function useRoutineEditor({
           setEditingRoutine(null);
           setRoutineError(null);
         },
-        onTestRun: async () => {
-          if (routineRunPending.current) return;
-          const targetBotId = active.id;
-          const targetRoutine = editingRoutine;
-          if (!targetRoutine) return;
-          routineRunPending.current = true;
-          setRunningRoutine(true);
+        onTestRun: () => {
+          if (!editingRoutine) return;
           setRoutineError(null);
-          try {
-            const { groupId } = await rpc.routines.testRun({ routineId: targetRoutine.id });
-            // A group routine runs in its group; follow it there unless they've moved on.
-            if (groupId) {
-              if (activeBotId.current === targetBotId) openGroup(groupId);
-            } else {
-              await refreshThread(targetBotId);
-            }
-          } catch (error) {
-            if (activeBotId.current === targetBotId) {
-              setRoutineError(errorText(error, t`Could not run routine`));
-            }
-          } finally {
-            routineRunPending.current = false;
-            setRunningRoutine(false);
-          }
+          return runRoutine(editingRoutine, (message) => {
+            if (activeBotId.current === editingRoutine.botId) setRoutineError(message);
+          });
         },
         onDelete: () => {
           if (editingRoutine) {
@@ -443,6 +491,7 @@ export function useRoutineEditor({
           }
           setPanel("settings");
         },
+        onConnectApps,
       } satisfies ComponentProps<typeof RoutineEditor>)
     : null;
   const deleteDialogProps = deleteRoutineTarget
@@ -466,8 +515,11 @@ export function useRoutineEditor({
     deleteDialogProps,
     editingRoutine,
     restoreRoutine,
-    editRoutine,
+    editRoutine: restoreRoutine,
     startRoutine,
+    runFromList: runningRoutine
+      ? undefined
+      : (routine: Routine) => runRoutine(routine, toast.error),
     resetRoutineTarget,
     leaveRoutine,
     addSkillRoutine,

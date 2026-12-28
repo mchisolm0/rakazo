@@ -19,10 +19,6 @@ vi.mock("../../lib/query/rpc", () => {
     selectedSpaceId: () => null,
   };
 });
-vi.mock("@lingui/react/macro", () => {
-  const t = (parts: TemplateStringsArray) => parts.join("");
-  return { useLingui: () => ({ t }), Trans: ({ children }: { children: ReactNode }) => children };
-});
 vi.mock("@rakazo/chat-ui/web", () => ({
   ChatMarkdown: ({ children }: { children: ReactNode }) => <p>{children}</p>,
 }));
@@ -42,6 +38,11 @@ vi.mock("@rakazo/ui-web", async () => {
 vi.mock("../shell/chat/message-cards", () => ({
   ArtifactImage: () => null,
   ChartBlockView: ({ name }: { name: string }) => <div data-testid="peer-chart">{name}</div>,
+}));
+vi.mock("../shell/chat/products-block", () => ({
+  ProductsBlockView: ({ items }: { items: { title: string }[] }) => (
+    <div data-testid="peer-products">{items[0]?.title}</div>
+  ),
 }));
 vi.mock("../../components/pages/PageBlockCard", () => ({
   PageBlockCard: ({
@@ -65,6 +66,7 @@ import { PeerMessagesOverlay } from "./PeerMessagesOverlay";
 let scrollHeight: MockInstance<() => number>;
 let clientHeight: MockInstance<() => number>;
 beforeEach(() => {
+  document.documentElement.dataset.theme = "light";
   scrollHeight = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get");
   clientHeight = vi.spyOn(HTMLElement.prototype, "clientHeight", "get");
 });
@@ -75,6 +77,7 @@ let queryClient: QueryClient | undefined;
 afterEach(() => {
   act(() => root?.unmount());
   queryClient?.clear();
+  delete document.documentElement.dataset.theme;
   document.body.innerHTML = "";
   api.messages.mockReset();
 });
@@ -112,10 +115,10 @@ async function open(onClose = () => undefined, cachedHistory?: ReturnType<typeof
         <PeerMessagesOverlay
           botId="chief"
           botName="Chief"
-          botColor="blue"
+          botColor="#123456::wear_mail.none.pilot"
           peerBotId="peer"
           peerBotName="Researcher"
-          peerBotColor="green"
+          peerBotColor="#345678::shape_3"
           onClose={onClose}
         />
       </QueryClientProvider>,
@@ -153,6 +156,12 @@ it("opens a long exchange at its latest message", async () => {
   const { transcript } = await open();
 
   expect(transcript.textContent).toContain("note 39");
+  const names = Array.from(document.querySelectorAll<HTMLElement>("span")).filter(
+    (node) => node.textContent === "Chief" || node.textContent === "Researcher",
+  );
+  expect(names.map((node) => node.style.color)).toEqual(
+    expect.arrayContaining(["rgb(18, 52, 86)", "rgb(52, 86, 120)"]),
+  );
   expect(transcript.scrollTop).toBe(5_000);
 });
 
@@ -191,7 +200,7 @@ it("follows a refresh only while the reader is at the latest message", async () 
   expect(scrolledUp.transcript.scrollTop).toBe(1_000);
 });
 
-it("shows chart-only and page-only replies and marks older page cards", async () => {
+it("shows chart-only, products-only and page-only replies and marks older page cards", async () => {
   api.messages.mockResolvedValue({
     messages: [
       {
@@ -214,6 +223,18 @@ it("shows chart-only and page-only replies and marks older page cards", async ()
         runId: "run",
         createdAt: "2",
         blocks: [{ kind: "chart", name: "Daily chart", spec: {}, data: [] }],
+      },
+      {
+        id: "products",
+        role: "bot",
+        runId: "run",
+        createdAt: "2",
+        blocks: [
+          {
+            kind: "products",
+            items: [{ title: "Kettle", images: ["https://images.example.test/photo.png"] }],
+          },
+        ],
       },
       {
         id: "page1",
@@ -240,6 +261,7 @@ it("shows chart-only and page-only replies and marks older page cards", async ()
   act(() => transcript.querySelector<HTMLButtonElement>('[data-testid="peer-page"]')?.click());
   expect(close).toHaveBeenCalledOnce();
   expect(transcript.querySelector('[data-testid="peer-chart"]')?.textContent).toBe("Daily chart");
+  expect(transcript.querySelector('[data-testid="peer-products"]')?.textContent).toBe("Kettle");
   expect(
     [...transcript.querySelectorAll('[data-testid="peer-page"]')].map((node) => [
       node.textContent,

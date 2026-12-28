@@ -1,16 +1,6 @@
 import type { RealtimeFanout, SandboxProvider } from "@rakazo/adapter-kit";
-import {
-  sandboxDisplayedHourMicros,
-  sandboxHourlyCostMicros,
-  sandboxKindsWhere,
-} from "@rakazo/adapters";
-import type {
-  Actor,
-  CloudComputers,
-  ComputerSize,
-  ComputerSizeSetting,
-  SettingsScope,
-} from "@rakazo/contracts";
+import { sandboxDisplayedHourMicros, sandboxKindsWhere } from "@rakazo/adapters";
+import type { Actor, ComputerSize, ComputerSizeSetting, SettingsScope } from "@rakazo/contracts";
 import { ComputerSizeSchema } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
@@ -18,11 +8,10 @@ import {
   allowedComputerSizes,
   COMPUTER_SIZE_PLAN_SELECT,
   chosenComputerSize,
+  computerChargesThisPeriod,
   effectiveComputerSize,
   publishOrganizationChange,
   runAsSystem,
-  sandboxAllowancePlan,
-  sandboxRunHoursByComputer,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 
@@ -65,95 +54,6 @@ function sizeSetting(
     available,
     canManage,
   };
-}
-
-/** The Space's sized computers; a private one shows only while its bot does. */
-// compat-shim(after v0.16.0): see cloudComputers.list.
-async function readCloudComputers(
-  prisma: PrismaClient,
-  organizationId: string,
-  spaceId: string,
-  canManage: boolean,
-): Promise<CloudComputers> {
-  const [available, computers] = await Promise.all([
-    planSizes(prisma, organizationId),
-    prisma.computer.findMany({
-      where: { spaceId, space: { organizationId }, kind: { in: sizedKinds() } },
-      orderBy: { createdAt: "asc" },
-      select: {
-        id: true,
-        scope: true,
-        size: true,
-        userId: true,
-        space: { select: { computerSize: true } },
-        bots: {
-          where: { archivedAt: null },
-          orderBy: { createdAt: "asc" },
-          take: 1,
-          select: { name: true },
-        },
-      },
-    }),
-  ]);
-  const owners = await prisma.user.findMany({
-    where: { id: { in: [...new Set(computers.map(({ userId }) => userId))] } },
-    select: { id: true, computerSize: true },
-  });
-  const ownerSizes = new Map(owners.map(({ id, computerSize }) => [id, computerSize]));
-  return {
-    computers: computers.flatMap(
-      ({ id, scope, bots, ...computer }): CloudComputers["computers"] => {
-        // What the computer starts at, whether its own size, its Space's or its owner's sets it.
-        const size = chosenComputerSize({
-          size: computer.size,
-          spaceSize: computer.space.computerSize,
-          ownerSize: ownerSizes.get(computer.userId),
-        });
-        const shown = {
-          id,
-          size: effectiveComputerSize(size, available),
-          savedSize: savedSizeOf(size),
-        };
-        if (scope !== "dedicated") return [{ ...shown, scope: "team" as const, botName: null }];
-        const botName = bots[0]?.name;
-        return botName ? [{ ...shown, scope: "dedicated" as const, botName }] : [];
-      },
-    ),
-    available,
-    canManage,
-  };
-}
-
-// compat-shim(after v0.16.0): see cloudComputers.setSize.
-async function saveCloudComputerSize(
-  prisma: PrismaClient,
-  organizationId: string,
-  spaceId: string,
-  computerId: string,
-  size: ComputerSize,
-): Promise<void> {
-  if (!(await planSizes(prisma, organizationId)).includes(size))
-    throw new ClientError("BAD_REQUEST", "Your plan does not include this computer size");
-  const computer = await prisma.computer.findFirst({
-    where: { id: computerId, spaceId, space: { organizationId }, kind: { in: sizedKinds() } },
-    select: { userId: true, space: { select: { computerSize: true } } },
-  });
-  if (!computer) throw new ClientError("NOT_FOUND", "Computer not found");
-  if (size === "standard") {
-    // A computer's own Standard reads as no choice, so it cannot hold one below a larger default.
-    const owner = await prisma.user.findUnique({
-      where: { id: computer.userId },
-      select: { computerSize: true },
-    });
-    const follows = chosenComputerSize({
-      size,
-      spaceSize: computer.space.computerSize,
-      ownerSize: owner?.computerSize,
-    });
-    if (follows !== "standard")
-      throw new ClientError("CONFLICT", "Choose this size in Settings › Computers");
-  }
-  await prisma.computer.update({ where: { id: computerId }, data: { size } });
 }
 
 /** The sized computers kept for the user in Spaces they still belong to, across all of them. */
@@ -306,22 +206,6 @@ export function createComputerSizes(deps: {
   const { prisma, realtime, sizable, organization, managedOrganization } = deps;
   const unavailable = () => new ClientError("NOT_FOUND", "Computer size settings are unavailable");
   return {
-    // compat-shim(after v0.16.0): with readCloudComputers, for apps that size each computer.
-    /** Null where sizes cannot be chosen. */
-    async cloudComputers(actor: Actor): Promise<CloudComputers | null> {
-      if (!sizable()) return null;
-      const { organizationId, isOwner } = await organization(actor);
-      return readCloudComputers(prisma, organizationId, actor.spaceId, isOwner);
-    },
-
-    // compat-shim(after v0.16.0): with saveCloudComputerSize, for apps that size each computer.
-    async setComputerSize(actor: Actor, computerId: string, size: ComputerSize): Promise<void> {
-      const { organizationId } = await managedOrganization(actor);
-      if (!sizable()) throw unavailable();
-      await saveCloudComputerSize(prisma, organizationId, actor.spaceId, computerId, size);
-      await publishOrganizationChange(prisma, realtime, organizationId);
-    },
-
     /** Null where sizes cannot be chosen, or nothing the scope covers can be sized. */
     async computerSizeSetting(
       actor: Actor,
@@ -363,18 +247,15 @@ export async function readComputerUsage(
   organizationId: string,
   spaceId: string,
 ) {
-  const now = new Date();
-  const plan = await sandboxAllowancePlan(prisma, organizationId, now);
-  if (!plan) return { computers: [], otherHours: 0 };
-
-  const runs = await sandboxRunHoursByComputer(prisma, organizationId, plan.since, now);
-  const hoursByComputer = new Map<string, number>();
   const unit = sandboxDisplayedHourMicros(sandbox);
-  for (const run of runs) {
-    const { computerId, hours } = run;
-    const used = (hours * sandboxHourlyCostMicros(sandbox, run)) / unit;
-    if (used > 0) hoursByComputer.set(computerId, (hoursByComputer.get(computerId) ?? 0) + used);
-  }
+  if (unit <= 0) return { computers: [], otherHours: 0 };
+  // Charges span the organization's Spaces; only computers in the current one are named.
+  const charges = await runAsSystem("computer charges across an organization's Spaces", () =>
+    computerChargesThisPeriod(prisma, organizationId),
+  );
+  const hoursByComputer = new Map<string, number>();
+  for (const [computerId, micros] of charges)
+    if (micros > 0) hoursByComputer.set(computerId, micros / unit);
   const visible = await prisma.computer.findMany({
     where: { id: { in: [...hoursByComputer.keys()] }, spaceId },
     select: {
@@ -386,16 +267,22 @@ export async function readComputerUsage(
         take: 1,
         select: { name: true },
       },
+      memberBot: { select: { name: true } },
     },
   });
-  const computers = visible.map(({ id, scope, bots }) => {
+  const computers = visible.map(({ id, scope, bots, memberBot }) => {
     const hours = hoursByComputer.get(id) ?? 0;
     hoursByComputer.delete(id);
-    return scope === "dedicated"
-      ? { id, scope: "dedicated" as const, botName: bots[0]?.name ?? null, hours }
-      : { id, scope: "team" as const, botName: null, hours };
+    // A member's own computer for a private bot is one bot's, like a dedicated one.
+    return scope === "team"
+      ? { id, scope: "team" as const, botName: null, hours }
+      : {
+          id,
+          scope: "dedicated" as const,
+          botName: (memberBot ?? bots[0])?.name ?? null,
+          hours,
+        };
   });
-  // The allowance spans the organization. Only name computers in the current Space.
   return {
     computers: computers.sort((a, b) => b.hours - a.hours),
     otherHours: [...hoursByComputer.values()].reduce((sum, hours) => sum + hours, 0),

@@ -53,8 +53,8 @@ dbTests("operator admin bot webhook-key command", { timeout: 120_000 }, () => {
         notify: () => Promise.reject(new Error("no message should be posted")),
         publishChatAlert: () => Promise.reject(new Error("no message should be posted")),
       },
-      jobs: { enqueue: () => Promise.reject(new Error("no job should be queued")) },
       linkSchemes: ["https"],
+      jobs: { enqueue: () => Promise.reject(new Error("no job should be queued")) },
     });
     const deliver = (key: string) =>
       app.request(`/api/v1/bots/${bot.id}/webhook`, {

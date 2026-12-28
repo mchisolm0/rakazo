@@ -30,6 +30,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       compose: ${{ steps.areas.outputs.compose }}
+      database_models: ${{ steps.areas.outputs.database_models }}
+      computer_lifecycle: ${{ steps.areas.outputs.computer_lifecycle }}
       web: ${{ steps.areas.outputs.web }}
       www: ${{ steps.areas.outputs.www }}
     steps:
@@ -41,6 +43,8 @@ jobs:
           filter: blob:none
           sparse-checkout: .github
       - id: areas
+        env:
+          HEAD_REF: ${{ github.head_ref }}
         run: bash .github/scripts/changed-areas.sh >> "$GITHUB_OUTPUT"
 
   # A marketing-site or docs change builds only the site.
@@ -54,6 +58,7 @@ jobs:
     timeout-minutes: 10
     env:
       WEB: ${{ needs.changes.outputs.web != 'false' }}
+      WWW: ${{ needs.changes.outputs.www != 'false' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -62,14 +67,17 @@ jobs:
         with:
           electron: ${{ env.WEB }}
           turbo: build
-      - run: pnpm db:generate
-        env:
-          DATABASE_URL: postgres://rakazo:rakazo@127.0.0.1:5433/rakazo
       - name: Build the marketing site
         if: env.WEB != 'true'
         run: pnpm exec turbo build --filter=@rakazo/www
       # The size budgets read the bundles this step just built, in a fraction of a second.
-      - run: pnpm build && node scripts/checks/bundle-size.mjs
+      - run: |
+          if [[ "$WWW" == true ]]; then
+            pnpm build
+          else
+            pnpm exec turbo build --filter=!@rakazo/www
+          fi
+          node scripts/checks/bundle-size.mjs
         if: env.WEB == 'true'
         env:
           DATABASE_URL: postgres://rakazo:rakazo@127.0.0.1:5433/rakazo
@@ -96,30 +104,61 @@ jobs:
           path: apps/desktop/e2e/screenshots
           if-no-files-found: ignore
 
-  # A deploy needs these jobs, so like Postgres journeys they check their own changed areas to reach
-  # their main locks in push order. Pull requests typecheck and test only the packages their files
+  # Pull requests typecheck and test only the packages their files
   # touch and the packages that depend on them, unless a change sits outside the package graph;
   # main always runs everything.
   static-checks:
     name: Lint and typecheck
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 25
-    concurrency:
-      group: ci-checks-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
           fetch-depth: 2
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: github.event_name == 'pull_request'
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Fetch default branch policy for other targets
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          TARGET_BRANCH: ${{ github.event.pull_request.base.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$TARGET_BRANCH" == "$DEFAULT_BRANCH" ]]; then exit 0; fi
+          git -c credential.helper='!gh auth git-credential' fetch --no-tags --depth=1 origin "refs/heads/$DEFAULT_BRANCH"
+          revision=$(git rev-parse FETCH_HEAD)
+          echo "SIZE_POLICY_SHA=$revision" >> "$GITHUB_ENV"
+      - name: Check source sizes against the merge base
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          export BASE_SHA
+          BASE_SHA=$(git rev-parse HEAD^1)
+          policy=$(mktemp -d "$RUNNER_TEMP/size-policy-XXXXXX")
+          revision=${SIZE_POLICY_SHA:-$BASE_SHA}
+          # Bootstrap only against the exact pre-size checker that this change replaces.
+          checker=$(git rev-parse "$revision:scripts/checks/pr-metadata.mjs")
+          if [[ "$checker" == 3f618945d90b97e0dbf438b50872441b5d94b25d ]]; then
+            revision=HEAD
+          fi
+          git archive "$revision" scripts/checks | tar -x -C "$policy"
+          node "$policy/scripts/checks/pr-metadata.mjs" --size-only
       - id: areas
         if: github.event_name == 'pull_request'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
         run: bash .github/scripts/changed-areas.sh >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-workspace
         with:
           turbo: ${{ github.event_name == 'pull_request' && 'check' || 'none' }}
       - name: Lint
         if: github.event_name == 'pull_request'
-        run: pnpm lint
+        run: pnpm lint --compare-base
       - run: pnpm db:generate
         env:
           DATABASE_URL: postgres://rakazo:rakazo@127.0.0.1:5433/rakazo
@@ -164,6 +203,9 @@ jobs:
       - name: Mobile OTA base selection tests
         if: steps.areas.outputs.all_packages != 'false'
         run: python3 .github/scripts/ota-base.test.py
+      - name: Desktop Point and Ask Linux helper tests
+        if: steps.areas.outputs.all_packages != 'false'
+        run: python3 apps/desktop/native/point/point-linux.test.py
       - name: App Store review submission tests
         if: steps.areas.outputs.all_packages != 'false'
         run: node --test .github/scripts/app-store-review.test.mjs
@@ -182,8 +224,6 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     timeout-minutes: 20
-    concurrency:
-      group: ci-unit-${{ matrix.shard }}-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -191,6 +231,8 @@ jobs:
           fetch-depth: 2
       - id: areas
         if: github.event_name == 'pull_request'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
         run: bash .github/scripts/changed-areas.sh >> "$GITHUB_OUTPUT"
       - id: unit
         env:
@@ -247,8 +289,6 @@ jobs:
     name: Unit tests (processes)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 20
-    concurrency:
-      group: ci-unit-processes-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -256,6 +296,8 @@ jobs:
           fetch-depth: 2
       - id: areas
         if: github.event_name == 'pull_request'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
         run: bash .github/scripts/changed-areas.sh >> "$GITHUB_OUTPUT"
       - id: unit
         env:
@@ -275,6 +317,15 @@ jobs:
           echo "cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10  $RUNNER_TEMP/age.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/age.tar.gz" -C "$RUNNER_TEMP" age/age age/age-keygen
           sudo install -m 755 "$RUNNER_TEMP/age/age" "$RUNNER_TEMP/age/age-keygen" /usr/local/bin/
+      - name: Install the app image's Deno version for Code Mode isolation tests
+        if: steps.unit.outputs.run == 'true'
+        run: |
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/deno.zip" \
+            "https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-unknown-linux-gnu.zip"
+          echo "96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909  $RUNNER_TEMP/deno.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/deno.zip" deno -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/deno" --version
+          echo "TEST_CODE_MODE_DENO=$RUNNER_TEMP/deno" >> "$GITHUB_ENV"
       - name: Unit tests that start processes
         if: steps.unit.outputs.run == 'true' && steps.areas.outputs.all_packages != 'false'
         run: pnpm exec vitest run --project processes
@@ -301,19 +352,15 @@ jobs:
           test "${{ needs.unit-tests-shard.result }}" = success &&
           test "${{ needs.unit-tests-processes.result }}" = success
 
-  # Main only: pull requests skip these, and every push to main runs them before the deploy, which
-  # needs this job. It needs nothing itself, so on main it reaches its lock in push order and an
-  # older revision cannot replace a newer waiting one.
+  # Main runs Postgres journeys before deployment, and so does a release pull request.
   test-integration-shard:
     name: Postgres journeys (${{ matrix.shard }}/4)
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/v')
     runs-on: ${{ inputs.runner }}
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-    concurrency:
-      group: ci-postgres-${{ matrix.shard }}-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -329,13 +376,40 @@ jobs:
   # The required check and the deploy gate, under one stable name.
   test-integration:
     name: Postgres journeys
-    needs: test-integration-shard
+    needs: [changes, test-integration-shard]
     if: always()
     runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    env:
+      # Reuse one database when a PR needs both focused suites.
+      CHECK_DATABASE: ${{ needs.test-integration-shard.result == 'skipped' && (needs.changes.outputs.computer_lifecycle != 'false' || needs.changes.outputs.database_models != 'false') }}
+      CHECK_COMPUTER: ${{ needs.changes.outputs.computer_lifecycle != 'false' }}
+      CHECK_MODELS: ${{ needs.changes.outputs.database_models != 'false' }}
     steps:
       - run: >-
           test "${{ needs.test-integration-shard.result }}" = success ||
           test "${{ github.event_name }}/${{ needs.test-integration-shard.result }}" = pull_request/skipped
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: env.CHECK_DATABASE == 'true'
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/start-postgres
+        if: env.CHECK_DATABASE == 'true'
+      - uses: ./.github/actions/setup-workspace
+        if: env.CHECK_DATABASE == 'true'
+      - name: Run focused PostgreSQL tests
+        if: env.CHECK_DATABASE == 'true'
+        run: |
+          bash .github/actions/start-postgres/wait.sh
+          specs=()
+          if [[ "$CHECK_COMPUTER" == true ]]; then
+            specs+=(--spec=/computers/computer- --spec=/run-drain.postgres.test.ts)
+          fi
+          if [[ "$CHECK_MODELS" == true ]]; then
+            specs+=(--spec=apps/api/src/account/ai-decisions.postgres.test.ts --spec=/run-wakeup.postgres.test.ts)
+          fi
+          pnpm test:integration "${specs[@]}"
 
   test-postgres-upgrade:
     name: Postgres upgrade

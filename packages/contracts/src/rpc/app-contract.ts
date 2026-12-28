@@ -8,36 +8,60 @@ import { artifactsRpc } from "../artifacts/artifacts-rpc.js";
 import { billingRpc } from "../billing/billing-rpc.js";
 import { botsRpc } from "../bots/bots-rpc.js";
 import { serverRpc } from "../clients/server-rpc.js";
+import { browserSyncRpc } from "../computers/browser-sync-rpc.js";
 import { computersRpc } from "../computers/computers-rpc.js";
+import { devicesRpc } from "../devices/devices-rpc.js";
 import { integrationsRpc } from "../integrations/integrations-rpc.js";
 import { meetingCalendarRpc } from "../meetings/calendar.js";
 import { meetingsRpc } from "../meetings/meetings.js";
 import { modelsRpc } from "../models/models-rpc.js";
+import { phoneCallsRpc } from "../phone-calls/phone-calls.js";
 import { routinesRpc } from "../routines/routines-rpc.js";
 import { runsRpc } from "../runs/runs-rpc.js";
 import { skillsRpc } from "../skills/skills-rpc.js";
 import { spacesRpc } from "../spaces/spaces-rpc.js";
 import { threadsRpc } from "../threads/threads-rpc.js";
 
-export const appContract = {
+/** Named, not inferred: written out whole it is longer than the compiler will serialize. */
+export type AppContract = typeof accountRpc &
+  typeof billingRpc &
+  typeof spacesRpc &
+  typeof serverRpc &
+  typeof browserSyncRpc &
+  typeof computersRpc &
+  typeof devicesRpc &
+  typeof modelsRpc &
+  typeof botsRpc &
+  typeof threadsRpc &
+  typeof meetingsRpc &
+  typeof meetingCalendarRpc &
+  typeof phoneCallsRpc &
+  typeof routinesRpc &
+  typeof artifactsRpc &
+  typeof skillsRpc &
+  typeof integrationsRpc &
+  typeof runsRpc;
+
+export const appContract: AppContract = {
   ...accountRpc,
   ...billingRpc,
   ...spacesRpc,
   ...serverRpc,
+  ...browserSyncRpc,
   ...computersRpc,
+  ...devicesRpc,
   ...modelsRpc,
   ...botsRpc,
   ...threadsRpc,
   ...meetingsRpc,
   ...meetingCalendarRpc,
+  ...phoneCallsRpc,
   ...routinesRpc,
   ...artifactsRpc,
   ...skillsRpc,
   ...integrationsRpc,
   ...runsRpc,
 };
-
-export type AppContract = typeof appContract;
 
 type ProcedurePaths<Router, Prefix extends string = ""> = {
   [Key in keyof Router & string]: Router[Key] extends AnyContractProcedure

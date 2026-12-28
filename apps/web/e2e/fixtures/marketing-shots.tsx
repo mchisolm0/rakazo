@@ -75,7 +75,6 @@ function inboxBot(): Bot {
     instructions: "File routine mail. Ask before sending anything.",
     color: "ink",
     notifyOnFinish: true,
-    notifyOnReply: true,
     pinned: false,
     sectionId: null,
     archivedAt: null,
@@ -91,6 +90,7 @@ function inboxBot(): Bot {
     voiceId: null,
     autoSpeak: false,
     replyMode: "chat",
+    conversationMode: "shared",
     modelProvider: "openai",
     modelId: "gpt-4.1",
     thinkingLevel: null,
@@ -110,14 +110,14 @@ function CreateShot() {
     let frame = 0;
     // The dialog renders in a portal, so wait for it before filling it in.
     const fillWhenOpen = () => {
-      const name = document.querySelector<HTMLInputElement>('input[placeholder="Name your Bot"]');
+      const name = document.querySelector<HTMLInputElement>('input[placeholder="Name your bot"]');
       if (!name) {
         frame = requestAnimationFrame(fillWhenOpen);
         return;
       }
       fill(name, "Inbox");
       document.querySelector<HTMLButtonElement>('button[aria-label="Shape 1"]')?.click();
-      document.querySelector<HTMLButtonElement>('button[aria-label="Color #A97EFE"]')?.click();
+      document.querySelector<HTMLButtonElement>('button[aria-label="Executive Violet"]')?.click();
       setReady(true);
     };
     fillWhenOpen();
@@ -127,6 +127,8 @@ function CreateShot() {
     <main data-ready={ready ? "true" : "false"} className="min-h-screen bg-background">
       <CreateBotDialog
         avatarSet="organic"
+        spaces={[]}
+        currentSpaceId={null}
         onCreate={async () => undefined}
         onCancel={() => undefined}
       />
@@ -170,7 +172,12 @@ function RoutineShot() {
     webhookEnabled: false,
     githubEnabled: false,
     messageProvider: null,
+    spaceEvents: [],
+    appTriggers: [],
     emailSenders: null,
+    eventContains: {},
+    savedEventFilters: {},
+    eventWhere: {},
     active: true,
     timezone: null,
     endsOn: "",
@@ -334,7 +341,7 @@ function SubscriptionShot() {
         onTimezoneChange={async () => undefined}
         labs={[]}
         labsAvailable={[]}
-        onLabsChange={async () => undefined}
+        onLabToggle={async () => undefined}
         onClose={() => undefined}
       />
     </main>

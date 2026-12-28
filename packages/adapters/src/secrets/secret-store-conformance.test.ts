@@ -243,6 +243,24 @@ describe("Infisical lifecycle and REST", () => {
     );
     await store.close();
   });
+  it("retries ComposedSecretStore.start after a transient startup failure", async () => {
+    const realtime = new InMemoryRealtimeFanout();
+    const subscribe = vi
+      .spyOn(realtime, "subscribe")
+      .mockRejectedValueOnce(new Error("realtime unavailable"));
+    const store = new ComposedSecretStore(
+      new EncryptedSecretStore("test-key"),
+      undefined,
+      realtime,
+    );
+    try {
+      await expect(store.start()).rejects.toThrow("realtime unavailable");
+      await expect(store.start()).resolves.toBeUndefined();
+      expect(subscribe).toHaveBeenCalledTimes(2);
+    } finally {
+      await store.close();
+    }
+  });
   it.each([
     { name: "folder", options: { folder: "/missing" } },
     { name: "environment", options: { environment: "missing" } },
@@ -351,9 +369,11 @@ describe("Infisical lifecycle and REST", () => {
     await store.start();
     const controller = new AbortController();
     fake.gate = () =>
-      new Promise((resolve) => {
-        controller.signal.addEventListener("abort", () => resolve(), { once: true });
-      });
+      controller.signal.aborted
+        ? Promise.resolve()
+        : new Promise((resolve) => {
+            controller.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
     const pending = store.put("value", { ...secretTestContext, signal: controller.signal });
     await Promise.resolve();
     await Promise.resolve();
@@ -493,9 +513,11 @@ describe("Infisical lifecycle and REST", () => {
     const survived = store.put("survived", secretTestContext);
     await loginStarted.promise;
     controller.abort();
-    await expect(cancelled).rejects.toThrow();
+    // Release the shared login gate so cancelled's best-effort cleanup finishes immediately
+    // instead of waiting on its 2s cleanup timeout while login is held open.
     fake.gate = undefined;
     gate.resolve();
+    await expect(cancelled).rejects.toThrow();
     try {
       const record = await survived;
       expect(fake.logins).toBe(1);
