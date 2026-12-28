@@ -665,28 +665,34 @@ export async function notifyBotPost(
 ) {
   if (!deps.notifications && !deps.events.publishChatAlert) return;
   const body = completionNotificationPreview(input.text);
-  const thread = await deps.prisma.thread.findFirst({
-    where: { id: input.threadId, botId: input.botId, spaceId: input.spaceId },
-    select: {
-      memberUserId: true,
-      bot: {
-        select: {
-          id: true,
-          name: true,
-          color: true,
-          avatarSet: true,
-          notifyOnFinish: true,
-          userId: true,
-          access: true,
-        },
+  const [thread, bot] = await Promise.all([
+    deps.prisma.thread.findFirst({
+      // A private bot's post goes to its owner's own chat, which only that member hears.
+      where: {
+        id: input.threadId,
+        spaceId: input.spaceId,
+        OR: [{ botId: input.botId }, { memberBotId: input.botId }],
       },
-    },
-  });
-  if (!thread?.bot || !body) return;
+      select: { memberUserId: true },
+    }),
+    deps.prisma.bot.findFirst({
+      where: { id: input.botId, spaceId: input.spaceId },
+      select: {
+        id: true,
+        name: true,
+        color: true,
+        avatarSet: true,
+        notifyOnFinish: true,
+        userId: true,
+        access: true,
+      },
+    }),
+  ]);
+  if (!thread || !bot || !body) return;
   const recipients = await filterBotNotificationRecipients(
     deps.prisma,
     input.spaceId,
-    thread.bot,
+    bot,
     thread.memberUserId ? [thread.memberUserId] : await spaceMemberIds(deps.prisma, input.spaceId),
   );
   if (!recipients.length) return;
@@ -695,13 +701,13 @@ export async function notifyBotPost(
     recipients,
     message: {
       kind: "completion",
-      title: displayName(thread.bot.name, "Bot"),
+      title: displayName(bot.name, "Bot"),
       body,
-      botId: thread.bot.id,
+      botId: bot.id,
       threadId: input.threadId,
     },
     groupId: null,
-    bot: thread.bot,
-    mutedByDefault: chatMutedByDefault(thread.bot, null),
+    bot,
+    mutedByDefault: chatMutedByDefault(bot, null),
   });
 }

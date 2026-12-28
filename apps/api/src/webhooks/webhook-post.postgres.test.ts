@@ -41,7 +41,7 @@ describePostgres("webhook post (PostgreSQL)", () => {
   });
 
   /** A bot with a webhook in `space`, and an app that posts to it. */
-  async function webhookBot(space: string) {
+  async function webhookBot(space: string, conversationMode = "shared") {
     const secret = await system.secret.create({
       data: { userId, spaceId: space, kind: WEBHOOK_SECRET_KIND, ciphertext: "sealed" },
     });
@@ -51,6 +51,7 @@ describePostgres("webhook post (PostgreSQL)", () => {
         userId,
         name: "Fleet",
         color: "ink",
+        conversationMode,
         webhookSecretId: secret.id,
         thread: { create: { spaceId: space, userId } },
       },
@@ -104,6 +105,24 @@ describePostgres("webhook post (PostgreSQL)", () => {
           body: "Build finished",
           threadId: bot.thread!.id,
         }),
+        expect.objectContaining({ userId }),
+      ),
+    );
+  });
+
+  it("posts to a private bot's owner in their own chat, and pushes it", async () => {
+    const { bot, send, post } = await webhookBot(spaceId, "private");
+
+    const body = (await (await post({ post: { text: "Done" } })).json()) as { messageId: string };
+
+    const { thread } = await system.message.findUniqueOrThrow({
+      where: { id: body.messageId },
+      select: { thread: { select: { id: true, memberBotId: true, memberUserId: true } } },
+    });
+    expect(thread).toMatchObject({ memberBotId: bot.id, memberUserId: userId });
+    await vi.waitFor(() =>
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ body: "Done", threadId: thread.id }),
         expect.objectContaining({ userId }),
       ),
     );

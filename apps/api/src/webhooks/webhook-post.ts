@@ -1,4 +1,9 @@
-import { notifyBotPost } from "@rakazo/adapters";
+import {
+  isOwnerChat,
+  linkedChatThread,
+  notifyBotPost,
+  OwnerChatMovedError,
+} from "@rakazo/adapters";
 import type { MessageBlock } from "@rakazo/contracts";
 import { LinkButton, MAX_LINK_BUTTONS } from "@rakazo/contracts";
 import {
@@ -34,32 +39,43 @@ export async function postWebhookMessage(
   target: WebhookTarget,
   post: WebhookPost,
 ) {
-  const { spaceId, id: botId } = target.bot;
-  const { threadId } = target;
+  const { spaceId, id: botId, userId } = target.bot;
   const blocks: MessageBlock[] = [
     { kind: "post", markdown: post.text },
     ...(post.buttons?.length ? [{ kind: "buttons" as const, buttons: post.buttons }] : []),
   ];
   // Keys load before the thread lock is taken, as a send's do.
   await loadSpaceContentKeys(deps.prisma, spaceId);
-  const committed = await deps.prisma.$transaction(async (tx) => {
-    // A Space being deleted takes no new messages; its lock comes before the thread's, as in a send.
-    if (!(await spaceTakesWork(tx, spaceId))) throw new SpaceDeletionInProgressError();
-    const message = await createThreadMessageInTransaction(tx, {
-      threadId,
-      botId,
-      role: "bot",
-      blocks,
-    });
-    const event = await appendEventInTransaction(tx, {
-      spaceId,
-      threadId,
-      botId,
-      type: "thread.message.created",
-      payload: { messageId: message.id, role: "bot", blocks },
-    });
-    return { messageId: message.id, seq: event.seq };
-  }, THREAD_LOCK_TRANSACTION_OPTIONS);
+  const write = (threadId: string) =>
+    deps.prisma.$transaction(async (tx) => {
+      // A Space being deleted takes no new messages; its lock comes before the thread's, as in a send.
+      if (!(await spaceTakesWork(tx, spaceId))) throw new SpaceDeletionInProgressError();
+      const message = await createThreadMessageInTransaction(tx, {
+        threadId,
+        botId,
+        role: "bot",
+        blocks,
+      });
+      // Checked once the thread is locked, as a delivery's is, so a mode switch cannot slip between.
+      if (!(await isOwnerChat(tx, { spaceId, botId, userId, threadId })))
+        throw new OwnerChatMovedError();
+      const event = await appendEventInTransaction(tx, {
+        spaceId,
+        threadId,
+        botId,
+        type: "thread.message.created",
+        payload: { messageId: message.id, role: "bot", blocks },
+      });
+      return { threadId, messageId: message.id, seq: event.seq };
+    }, THREAD_LOCK_TRANSACTION_OPTIONS);
+  // A switch committed after the target was read moves the owner's chat: post once more where it is.
+  const committed = await write(target.threadId).catch(async (error: unknown) => {
+    if (!(error instanceof OwnerChatMovedError)) throw error;
+    const moved = await linkedChatThread(deps.prisma, { spaceId, botId, userId });
+    if (!moved || moved.id === target.threadId) throw error;
+    return write(moved.id);
+  });
+  const { threadId } = committed;
   await bestEffort("webhook post notify", deps.events.notify(threadId, committed.seq));
   // Not awaited, as for a member's message: the sender's answer does not wait on push retries.
   void bestEffort(
