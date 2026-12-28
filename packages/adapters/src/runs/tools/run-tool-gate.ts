@@ -307,24 +307,11 @@ export async function gateToolCall(
   const { purchase, cardUse, loginUse } = request;
   // Saved logins that ask first require the owner on every use, like saved cards.
   const paying = Boolean(purchase) || Boolean(cardUse) || Boolean(loginUse);
-  const hasOutgoingDraftCall = Boolean(
-    connectorTool?.outgoingDraft ||
-      (connectorTool?.batch?.outgoingDrafts &&
-        batch?.actions.some((action) =>
-          Object.hasOwn(connectorTool.batch!.outgoingDrafts!, action),
-        )),
-  );
-  const webhookOutgoingDraft =
-    hasOutgoingDraftCall &&
-    run.trigger === "webhook" &&
-    !ctx.source.messagingChannelRun &&
-    !ctx.thread.groupId;
   const requiresApprovalByDefault =
     request.heldForApproval ||
     paying ||
     unattendedWatch ||
     explicitApproval ||
-    webhookOutgoingDraft ||
     routineWrittenAfterOutside ||
     siteGate === "new" ||
     unidentifiedAction ||
@@ -337,19 +324,17 @@ export async function gateToolCall(
   // A reviewed call still fails closed when its review errors, and keeps its approval key.
   const gated = requiresApprovalByDefault || reviewOnly;
   // In Ask and Auto these ask a person every time, whatever started the run.
-  const mandatoryInAnyRun = paying || unattendedWatch || explicitApproval || webhookOutgoingDraft;
+  const mandatoryInAnyRun = paying || unattendedWatch || explicitApproval;
   // Outside text may have asked for these, so an Always allow rule saved for calls the owner asked
   // for does not skip them; they still go through the approval mode.
-  const ignoresAllowRules =
-    routineWrittenAfterOutside || request.ignoresAllowRules || webhookOutgoingDraft;
+  const ignoresAllowRules = routineWrittenAfterOutside || request.ignoresAllowRules;
   // No allow rule skips these, and without them the tool needs no approval, so "Always allow"
   // on their card would save a rule that never takes effect.
   const asksEveryTime =
     (unattendedWatch || scheduleNamesNewSite || routineAddsEvents || ignoresAllowRules) &&
     !toolRequiresApproval(name, viaConnector);
-  // Never ask runs everything else: only another owner's connection or a webhook outgoing draft
-  // could have been steered into it.
-  const guardedInNeverAsk = name === "respond_agent_connection" || webhookOutgoingDraft;
+  // Never ask runs everything else: only another owner's connection could have been steered into it.
+  const guardedInNeverAsk = name === "respond_agent_connection";
   const resolvedRules = resolveActionApprovalForTools({
     tools: approvalToolNames.map((toolName) => ({
       name: toolName,
@@ -625,11 +610,11 @@ export async function gateToolCall(
     reviewReason,
     summary: request.fleetSummary,
     batch: connectorTool?.batch,
-    onceOnly: asksEveryTime || explicitApproval || webhookOutgoingDraft,
+    onceOnly: asksEveryTime || explicitApproval,
     outgoingDraft: connectorTool?.outgoingDraft,
     allowOutgoingDraft:
       Boolean(connectorTool?.outgoingDraft || connectorTool?.batch?.outgoingDrafts) &&
-      (ctx.source.ownerStartedRun || webhookOutgoingDraft) &&
+      ctx.source.ownerStartedRun &&
       !ctx.source.messagingChannelRun &&
       !ctx.thread.groupId,
   };

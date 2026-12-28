@@ -380,8 +380,6 @@ export interface OutgoingDraftDescriptor {
   };
   defaults?: Record<string, string | boolean>;
   recipientAlias?: string;
-  toReadOnly?: boolean;
-  maxLength?: number;
 }
 
 /**
