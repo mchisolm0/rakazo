@@ -11,6 +11,7 @@ import { isVoiceProviderFailure } from "../voice/http-errors.js";
 import type { VoiceDeps } from "./voice.js";
 import {
   disconnectVoiceCredential,
+  effectiveVoiceStatus,
   MAX_SPEAK_REQUEST_BYTES,
   MAX_TRANSCRIBE_REQUEST_BYTES,
   mountVoiceHttpRoutes,
@@ -22,6 +23,7 @@ import {
   toVoiceCredential,
   toVoiceStatus,
   transcribeInboundVoice,
+  transcribeVoice,
   voiceChoicesChanged,
   voiceCredentialPlaintext,
   voiceCredentialServer,
@@ -33,9 +35,24 @@ describe("toVoiceStatus", () => {
       configured: true,
       ready: false,
       transcribe: true,
+      realtime: false,
       provider: "elevenlabs",
       voiceId: "",
     });
+  });
+
+  it("keeps calls on a sign-in of their own from going on with the voice provider's key", () => {
+    const openai = (realtimeModel: string) =>
+      toVoiceStatus({ provider: "openai", voiceId: "cove", realtimeModel }).realtimeOnly;
+    expect(openai("gpt-live-chatgpt")).toBe(true);
+    expect(openai("gpt-live")).toBeUndefined();
+  });
+
+  it("tells a provider that only holds calls from a key that also reads aloud", () => {
+    const status = (provider: string, realtimeModel?: string) =>
+      toVoiceStatus({ provider, voiceId: "cove", realtimeModel });
+    expect(status("openai-codex")).toMatchObject({ ready: true, synthesize: false });
+    expect(status("openai", "gpt-live-chatgpt").synthesize).toBeUndefined();
   });
 
   it("is ready once a voice is chosen", () => {
@@ -48,6 +65,7 @@ describe("toVoiceStatus", () => {
       configured: false,
       ready: false,
       transcribe: false,
+      realtime: false,
       provider: null,
       voiceId: "",
     });
@@ -399,6 +417,7 @@ describe("prepareVoice", () => {
   function depsWith(summarize?: ReturnType<typeof vi.fn>) {
     const prisma = {
       bot: { findFirst: vi.fn().mockResolvedValue({ voiceId: "voice-1" }) },
+      aiDataDecision: { findFirst: vi.fn().mockResolvedValue({ recipientKey: "allowed" }) },
       spaceSettingOverride: { findUnique: vi.fn().mockResolvedValue(null) },
       userVoicePreference: {
         findFirst: vi.fn().mockResolvedValue({
@@ -423,6 +442,13 @@ describe("prepareVoice", () => {
       speechSummary: summarize ? { summarize, minChars: 600 } : undefined,
     } as unknown as VoiceDeps;
   }
+
+  it("prepares the full reply without contacting a summary model when only a voice is supplied", async () => {
+    const summarize = vi.fn().mockResolvedValue("Summary");
+    const result = await prepareVoice(depsWith(summarize), actor, { text: long, voiceId: "clear" });
+    expect(summarize).not.toHaveBeenCalled();
+    expect(result.utterances.join(" ")).toContain("every check passed");
+  });
 
   it("reads a long bot reply as the bot model's summary", async () => {
     const summarize = vi.fn().mockResolvedValue("Deploy done. Next, the release notes.");
@@ -495,6 +521,7 @@ describe("synthesizeVoice", () => {
       .mockResolvedValue({ bytes: new Uint8Array(), mimeType: "audio/mpeg" });
     vi.spyOn(adapters, "createVoiceProvider").mockReturnValue({ synthesize } as never);
     const prisma = {
+      aiDataDecision: { findFirst: vi.fn().mockResolvedValue({ recipientKey: "allowed" }) },
       spaceSettingOverride: { findUnique: vi.fn().mockResolvedValue(null) },
       userVoicePreference: {
         findFirst: vi.fn().mockResolvedValue({
@@ -539,6 +566,7 @@ describe("synthesizeVoice", () => {
       .mockResolvedValue({ bytes: new Uint8Array(), mimeType: "audio/mpeg" });
     vi.spyOn(adapters, "createVoiceProvider").mockReturnValue({ synthesize } as never);
     const prisma = {
+      aiDataDecision: { findFirst: vi.fn().mockResolvedValue({ recipientKey: "allowed" }) },
       spaceSettingOverride: { findUnique: vi.fn().mockResolvedValue(null) },
       userVoicePreference: {
         findFirst: vi.fn().mockResolvedValue({
@@ -588,6 +616,7 @@ describe("synthesizeVoice", () => {
       },
     });
     const prisma = {
+      aiDataDecision: { findFirst: vi.fn().mockResolvedValue({ recipientKey: "allowed" }) },
       spaceSettingOverride: { findUnique: vi.fn().mockResolvedValue({ setting: "voice" }) },
       userVoicePreference: { findFirst: vi.fn().mockResolvedValue(preference("account-voice")) },
       spaceVoicePreference: { findFirst: vi.fn().mockResolvedValue(preference("space-voice")) },
@@ -620,6 +649,7 @@ describe("synthesizeVoice", () => {
       );
     vi.spyOn(adapters, "createVoiceProvider").mockReturnValue({ synthesize } as never);
     const prisma = {
+      aiDataDecision: { findFirst: vi.fn().mockResolvedValue({ recipientKey: "allowed" }) },
       spaceSettingOverride: { findUnique: vi.fn().mockResolvedValue(null) },
       userVoicePreference: {
         findFirst: vi.fn().mockResolvedValue({
@@ -665,10 +695,10 @@ describe("synthesizeVoice", () => {
 
 describe("voiceCredentialPlaintext", () => {
   it("keeps a hosted provider's key as the secret and requires one", () => {
-    expect(voiceCredentialPlaintext({ provider: "openai", plaintext: "sk-test-key" })).toBe(
+    expect(voiceCredentialPlaintext({ provider: "elevenlabs", plaintext: "sk-test-key" })).toBe(
       "sk-test-key",
     );
-    expect(() => voiceCredentialPlaintext({ provider: "openai", plaintext: "  " })).toThrow(
+    expect(() => voiceCredentialPlaintext({ provider: "elevenlabs", plaintext: "  " })).toThrow(
       "Enter an API key.",
     );
   });
@@ -686,7 +716,7 @@ describe("voiceCredentialPlaintext", () => {
     expect(() => voiceCredentialPlaintext({ provider: "xai", plaintext: "short" })).toThrow(
       "Enter an API key.",
     );
-    expect(() => voiceCredentialPlaintext({ provider: "openai", plaintext: "" })).toThrow(
+    expect(() => voiceCredentialPlaintext({ provider: "elevenlabs", plaintext: "" })).toThrow(
       "Enter an API key.",
     );
   });
@@ -993,7 +1023,7 @@ it.each([
   ).rejects.toThrow(/blocked metadata or link-local/);
 });
 
-describe("transcribeInboundVoice", () => {
+describe("voice transcription", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -1034,6 +1064,39 @@ describe("transcribeInboundVoice", () => {
       },
     } as unknown as VoiceDeps;
   }
+
+  it("sends speech on the person's own connection without asking again", async () => {
+    const provider = "openai-compatible";
+    const baseUrl = "https://speech.example.test/v1";
+    const speech = deps(provider, { load: () => serializeAsOwner({ baseUrl }) });
+    const transcribe = vi.fn().mockResolvedValue({ text: "spoken words" });
+    vi.spyOn(adapters, "createVoiceProvider").mockReturnValue({ transcribe } as never);
+
+    await expect(
+      transcribeVoice(speech, actor, { audio: new Uint8Array([1, 2]), mimeType: "audio/ogg" }),
+    ).resolves.toEqual({ text: "spoken words" });
+  });
+
+  it("keeps speech available without opening the connection for dictation or incoming audio", async () => {
+    const provider = "openai-compatible";
+    const speech = deps(provider, {
+      preference: { voiceId: "alloy", credential: { provider, transcriptionEnabled: false } },
+      load: () => serializeAsOwner({ baseUrl: "https://speech.example.test/v1" }),
+    });
+    const audio = { audio: new Uint8Array([1]), mimeType: "audio/ogg" };
+    await expect(effectiveVoiceStatus(speech, actor)).resolves.toMatchObject({
+      ready: true,
+      transcribe: false,
+    });
+    await expect(transcribeVoice(speech, actor, audio)).rejects.toBeInstanceOf(
+      adapters.NoVoiceConfigured,
+    );
+    await expect(transcribeInboundVoice(speech, owner, audio)).resolves.toBeNull();
+    expect(speech.secrets.load).not.toHaveBeenCalled();
+    await expect(resolveVoiceTarget(speech, actor, {})).resolves.toMatchObject({
+      voiceId: "alloy",
+    });
+  });
 
   it("returns the transcript from the owner's default voice provider", async () => {
     const transcribe = vi.fn().mockResolvedValue({ text: "spoken words " });

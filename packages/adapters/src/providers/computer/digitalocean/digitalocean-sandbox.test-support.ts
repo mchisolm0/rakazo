@@ -2,6 +2,7 @@ import type { UnreferencedMachineRecords } from "@rakazo/adapter-kit";
 import { parse } from "shell-quote";
 import { TarReader } from "../../../computers/sandbox/exec-computer.js";
 import { fakeWorkspaceArchive } from "../../../computers/sandbox/remote-desktop-sandbox.test-support.js";
+import { findEntryRecord } from "../../../computers/sandbox/workspace-shell.test-support.js";
 import {
   desktopCommandResponder,
   simpleCommand,
@@ -34,6 +35,8 @@ export class DigitalOceanEmulator {
   rateLimits: (request: string) => boolean = () => false;
   /** How many reads of a new session report it still provisioning. */
   provisioningReads = 0;
+  /** Sizes the account's tier may not start, as DigitalOcean refuses them for a new account. */
+  readonly tierRefusedSizes = new Set<string>();
   private sequence = 0;
 
   readonly fetch: DigitalOceanFetch = async (input, init) => {
@@ -66,7 +69,10 @@ export class DigitalOceanEmulator {
       return json(201, { config: { id, name: body.name } });
     }
     if (path === "/sessions" && method === "POST") {
-      if (!this.configs.has(body.config_id)) return json(404, { id: "not_found" });
+      const config = this.configs.get(body.config_id);
+      if (!config) return json(404, { id: "not_found" });
+      const size = config.manifest.match(/^size: (.+)$/m)?.[1];
+      if (size && this.tierRefusedSizes.has(size)) return json(403, { id: "forbidden" });
       const id = `session-${++this.sequence}`;
       this.sessions.set(id, {
         status: "SESSION_STATUS_PROVISIONING",
@@ -93,11 +99,11 @@ export class DigitalOceanEmulator {
     }
     if (action === "/pause") {
       session.status = "SESSION_STATUS_PAUSED";
-      return reply();
+      return new Response(null, { status: 204 });
     }
     if (action === "/resume") {
       session.status = "SESSION_STATUS_READY";
-      return reply();
+      return new Response(null, { status: 204 });
     }
     if (action === "/sandbox/exec") {
       // Like DigitalOcean, a command wakes a paused sandbox.
@@ -183,7 +189,7 @@ export class DigitalOceanEmulator {
   }
 }
 
-/** `find -printf '%y %s %m %f\0'` over the emulated files, directories implied by their paths. */
+/** `find -printf FIND_ENTRY_FORMAT` over the emulated files, directories implied by their paths. */
 function listing(session: EmulatedSession, directory: string): string {
   const entries = new Map<string, string>();
   for (const [path, file] of session.files) {
@@ -192,11 +198,11 @@ function listing(session: EmulatedSession, directory: string): string {
     entries.set(
       name!,
       rest.length
-        ? `d 4096 755 ${name}`
-        : `f ${file.content.byteLength} ${file.mode.toString(8)} ${name}`,
+        ? findEntryRecord("d", 4096, "755", name!)
+        : findEntryRecord("f", file.content.byteLength, file.mode, name!),
     );
   }
-  return [...entries.values()].map((entry) => `${entry}\0`).join("");
+  return [...entries.values()].join("");
 }
 
 function json(status: number, body: unknown) {

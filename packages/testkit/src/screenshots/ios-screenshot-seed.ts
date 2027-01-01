@@ -1,11 +1,10 @@
 import { readFile } from "node:fs/promises";
 import type { BotSecretDestination, MessageBlock } from "@rakazo/contracts";
 import { encodeCardSecret, encodeContactSecret, encodeLoginSecret } from "@rakazo/contracts";
-import { allocateTicketNumber, createDb, createThreadMessage, ensureBoard } from "@rakazo/db";
+import { createDb, createThreadMessage } from "@rakazo/db";
 import { pageViewerCode } from "@rakazo/page-kit/compile";
+import { PNG } from "pngjs";
 import { sessionCookieHeader } from "../index.js";
-import { briefPdf, chartPng } from "./ios-screenshot-files.js";
-import { ensureTopic } from "./ios-screenshot-topic-seed.js";
 import { ensureMcpServer } from "./mcp-server-fixture.js";
 
 const MARKER = "marigold checklist";
@@ -45,8 +44,6 @@ export interface IosScreenshotFixture {
   conversationId: string;
   /** A bot whose thread shows the cards a bot sends when it needs something. */
   cardsBotId: string;
-  /** A thread of replies under the Researcher's ready message. */
-  topicId: string;
 }
 
 interface BotRow {
@@ -324,7 +321,6 @@ export async function seedIosScreenshotFixture(input: {
       peer: writer,
       artifact: notes,
     });
-    const topicId = await ensureTopic(db.prisma, READY, researcher, me.userId);
     const conversation = await ensureTeamConversation(db.prisma, {
       spaceId: me.spaceId,
       userId: me.userId,
@@ -343,7 +339,6 @@ export async function seedIosScreenshotFixture(input: {
       spaceId: me.spaceId,
       userId: me.userId,
     });
-    await ensureTickets(db.prisma, me.spaceId, me.userId, [researcher.id, writer.id]);
     await ensureMemoryNotes(db.prisma, {
       spaceId: me.spaceId,
       userId: me.userId,
@@ -384,7 +379,6 @@ export async function seedIosScreenshotFixture(input: {
       teamSpaceId: teamSpace.id,
       conversationId: conversation.id,
       cardsBotId: support.id,
-      topicId,
     };
   } finally {
     await db.prisma.$disconnect();
@@ -573,23 +567,13 @@ async function ensureActivity(
     where: { threadId: input.threadId, role: "user" },
     select: { id: true },
   });
-  const task = await prisma.task.create({
-    data: {
-      spaceId: input.spaceId,
-      userId: input.userId,
-      botId: input.botId,
-      threadId: input.threadId,
-      prompt: "Prepare the fixture workspace",
-      status: "completed",
-    },
-  });
   await prisma.run.create({
     data: {
       spaceId: input.spaceId,
       userId: input.userId,
       botId: input.botId,
       threadId: input.threadId,
-      taskId: task.id,
+      prompt: "Prepare the fixture workspace",
       status: "completed",
       trigger: "user",
       modelProvider: "scripted",
@@ -599,6 +583,26 @@ async function ensureActivity(
       completedAt: new Date(),
     },
   });
+}
+
+/** A small bar chart, so the image viewer has something to show. */
+function chartPng() {
+  const png = new PNG({ width: 480, height: 320 });
+  const bars = [120, 200, 160, 260, 220];
+  for (let y = 0; y < png.height; y += 1) {
+    for (let x = 0; x < png.width; x += 1) {
+      const bar = Math.floor((x - 40) / 84);
+      const inBar = x >= 40 && (x - 40) % 84 < 60 && bar < bars.length;
+      const filled = inBar && png.height - 30 - y < (bars[bar] ?? 0) && y < png.height - 30;
+      const offset = (y * png.width + x) * 4;
+      const shade = filled ? 40 + bar * 30 : 248;
+      png.data[offset] = shade;
+      png.data[offset + 1] = shade;
+      png.data[offset + 2] = filled ? shade + 20 : 248;
+      png.data[offset + 3] = 255;
+    }
+  }
+  return PNG.sync.write(png);
 }
 
 /** A chat-app channel the bot answers in, so Messaging lists a conversation to open. */
@@ -642,6 +646,33 @@ async function ensureTeamConversation(
   return conversation;
 }
 
+/** A one-page PDF with a heading and two lines, built by hand so no PDF library is needed. */
+function briefPdf() {
+  const text = [
+    "BT /F1 28 Tf 72 720 Td (Launch brief) Tj ET",
+    "BT /F1 14 Tf 72 680 Td (Ship the announcement on Tuesday.) Tj ET",
+    "BT /F1 14 Tf 72 656 Td (Quotes and changelog are the last open items.) Tj ET",
+  ].join("\n");
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let body = "%PDF-1.4\n";
+  const offsets = objects.map((object, index) => {
+    const offset = body.length;
+    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) body += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(body, "latin1");
+}
+
 const TICKETS = [
   { title: "Draft the launch announcement", status: "doing" },
   { title: "Collect customer quotes", status: "todo" },
@@ -681,34 +712,6 @@ async function ensurePayments(
       create: { operationKey, ...data },
       update: data,
     });
-  }
-}
-
-/** Board cards in several columns, with the board turned on in Labs so it shows. */
-async function ensureTickets(
-  prisma: ReturnType<typeof createDb>["prisma"],
-  spaceId: string,
-  userId: string,
-  botIds: string[],
-) {
-  await prisma.user.update({ where: { id: userId }, data: { labs: ["board"] } });
-  const board = await ensureBoard(prisma, spaceId);
-  if (await prisma.ticket.count({ where: { boardId: board.id } })) return;
-  for (const [index, ticket] of TICKETS.entries()) {
-    await prisma.$transaction(async (tx) =>
-      tx.ticket.create({
-        data: {
-          boardId: board.id,
-          spaceId,
-          number: await allocateTicketNumber(tx, board.id),
-          title: ticket.title,
-          status: ticket.status,
-          assigneeBotId: botIds[index % botIds.length],
-          createdByUserId: userId,
-          completedAt: ticket.status === "done" ? new Date() : null,
-        },
-      }),
-    );
   }
 }
 

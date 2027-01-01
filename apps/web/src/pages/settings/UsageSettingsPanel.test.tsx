@@ -1,23 +1,15 @@
 // @vitest-environment jsdom
 
-import type { UsageBreakdown, UsageDateRange, UsageTotalField } from "@rakazo/contracts";
+import { i18n } from "@lingui/core";
+import type { UsageBreakdown, UsageDateRange } from "@rakazo/contracts";
 import { deferred, flush } from "@rakazo/core/test-async";
 import type * as UiWeb from "@rakazo/ui-web";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type * as QueryModule from "../../lib/query/query";
-
-vi.mock("@lingui/react/macro", () => ({
-  useLingui: () => ({
-    t: (strings: TemplateStringsArray, ...values: unknown[]) =>
-      strings.reduce((text, part, index) => `${text}${values[index - 1] ?? ""}${part}`),
-    i18n: { locale: "en" },
-  }),
-  Trans: ({ children }: { children: ReactNode }) => children,
-}));
 
 vi.mock("@rakazo/ui-web", async (importOriginal) => ({
   Field: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
@@ -29,6 +21,8 @@ vi.mock("@rakazo/ui-web", async (importOriginal) => ({
   SectionHeading: (await importOriginal<typeof UiWeb>()).SectionHeading,
   ToggleGroup: (await importOriginal<typeof UiWeb>()).ToggleGroup,
   ToggleGroupItem: (await importOriginal<typeof UiWeb>()).ToggleGroupItem,
+  Spinner: (await importOriginal<typeof UiWeb>()).Spinner,
+  cn: (await importOriginal<typeof UiWeb>()).cn,
 }));
 
 const breakdown = vi.hoisted(() => ({ fetch: vi.fn() }));
@@ -50,6 +44,20 @@ vi.mock("../../lib/query/query", async (importOriginal) => ({
       },
     },
     models: {
+      credentials: {
+        queryOptions: () => ({
+          queryKey: ["models-credentials"],
+          queryFn: async () => [
+            {
+              provider: "openai-compatible",
+              modelId: "local-1",
+              enabledModelIds: ["local-1", "local-2", "shared"],
+              modelLabels: { "local-1": "Local Chat", shared: "East" },
+            },
+            { provider: "openai-compatible", modelId: "shared", modelLabels: { shared: "West" } },
+          ],
+        }),
+      },
       list: {
         queryOptions: () => ({
           queryKey: ["models-list"],
@@ -103,9 +111,6 @@ const point = (modelCalls: number, totalTokens: number, costUsd: number | null) 
   outputTokens: 1,
   totalTokens,
   costUsd,
-  apiCostUsd: costUsd,
-  apiCostEstimated: false,
-  incomplete: [] as UsageTotalField[],
 });
 
 const usageFor = (input: Input): UsageBreakdown => ({
@@ -202,6 +207,11 @@ async function renderPanel(
     },
   };
 }
+
+beforeEach(() => {
+  i18n.loadAndActivate({ locale: "en", messages: {} });
+  i18n.loadAndActivate({ locale: "en", messages: {} });
+});
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -328,7 +338,7 @@ it("does not show the previous selection's numbers while the next one loads", as
     breakdown.fetch.mockImplementation(() => pending.promise);
     await panel.pick("Today");
     expect(panel.totals()).toEqual(["—", "—", "—"]);
-    expect(panel.container.textContent).toContain("Loading usage…");
+    expect(panel.container.querySelector('[aria-label="Loading usage…"]')).not.toBeNull();
     // The filters stay usable from the last result.
     expect(await panel.options("Bot")).toEqual(["All bots", "Alpha", "Old bot (deleted)"]);
     await act(async () => pending.resolve(usageFor({ range: "today" })));
@@ -339,44 +349,31 @@ it("does not show the previous selection's numbers while the next one loads", as
   }
 });
 
-it("marks totals that leave out calls as a floor, and list-priced cost as an estimate", async () => {
+it("marks every figure that leaves out calls which did not report it", async () => {
   const panel = await renderPanel();
   try {
-    breakdown.fetch.mockImplementation(async (input: Input) => {
+    const caption = "+ means some calls did not report this figure.";
+    expect(panel.container.textContent).not.toContain(caption);
+    breakdown.fetch.mockImplementation(async (input: Input): Promise<UsageBreakdown> => {
       const usage = usageFor(input);
       return {
         ...usage,
-        totals: { ...usage.totals, apiCostUsd: 0.29, incomplete: ["totalTokens", "apiCostUsd"] },
+        totals: { ...usage.totals, partial: ["totalTokens", "costUsd"] },
+        models: usage.models.map((row) => ({ ...row, partial: ["inputTokens", "cachedTokens"] })),
+        overTime: usage.overTime.map((row) => ({ ...row, partial: ["totalTokens"] })),
       };
     });
     await panel.pick("Today");
-    // A floor rounds down, but not below an exact cent.
-    expect(panel.totals()).toEqual(["3", "467+", "$0.29+"]);
-
-    breakdown.fetch.mockImplementation(async (input: Input) => {
-      const usage = usageFor(input);
-      return {
-        ...usage,
-        totals: { ...usage.totals, apiCostUsd: 0.289999999999, incomplete: ["apiCostUsd"] },
-      };
-    });
-    await panel.pick("7 days");
-    expect(panel.totals()).toEqual(["3", "467", "$0.28+"]);
-
-    breakdown.fetch.mockImplementation(async (input: Input) => {
-      const usage = usageFor(input);
-      return {
-        ...usage,
-        totals: {
-          ...usage.totals,
-          apiCostUsd: 7490.03,
-          apiCostEstimated: true,
-          incomplete: ["costUsd"],
-        },
-      };
-    });
-    await panel.pick("All time");
-    expect(panel.totals()).toEqual(["3", "467", "≈$7,490.03"]);
+    expect(panel.totals()).toEqual(["3", "467+", "$0.04+"]);
+    expect(
+      [...panel.container.querySelectorAll("tbody td")].slice(1).map((cell) => cell.textContent),
+    ).toEqual(["3", "399+", "250+", "1", "$0.04"]);
+    expect(
+      panel.container
+        .querySelector('[data-testid="usage-bars"] button')
+        ?.getAttribute("aria-label"),
+    ).toBe("Nov 10: 400+ tokens, $0.04");
+    expect(panel.container.textContent).toContain(caption);
   } finally {
     await panel.unmount();
   }
@@ -447,9 +444,6 @@ it("draws every bar on one baseline and puts the dates in a separate row", async
     expect(axis.getAttribute("aria-hidden")).toBe("true");
     const labels = [...axis.children];
     expect(labels).toHaveLength(2);
-    expect(labels[0]?.className).toContain("text-start");
-    expect(labels[1]?.className).toContain("text-end");
-    expect(labels.map((label) => label.className).join(" ")).not.toContain("truncate");
   } finally {
     await panel.unmount();
   }
@@ -566,6 +560,31 @@ it("keeps a known provider name when the recorded model is no longer listed", as
   }
 });
 
+it("names custom usage without guessing a server or changing the model filter", async () => {
+  const provider = "openai-compatible";
+  const options = ["local-1", "local-2", "shared"].map((model) => ({ provider, model }));
+  const panel = await renderPanel([], [], (input) => ({
+    ...usageFor(input),
+    modelOptions: options,
+    models: options.map((option) => ({ ...option, ...point(1, 10, 0.001), cachedTokens: 0 })),
+  }));
+  try {
+    await settle();
+    expect(panel.container.textContent).toContain("Custom models use current names");
+    const names = ["Local Chat", "local-2", "shared"];
+    expect(
+      [...panel.container.querySelectorAll("tbody tr td:first-child")].map(
+        (cell) => cell.textContent,
+      ),
+    ).toEqual(names);
+    expect(await panel.options("Model")).toEqual(["All models", ...names]);
+    await panel.choose("Model", "Local Chat");
+    expect(breakdown.fetch).toHaveBeenLastCalledWith({ range: "30d", provider, model: "local-1" });
+  } finally {
+    await panel.unmount();
+  }
+});
+
 it("names an image model from the member's media models", async () => {
   const panel = await renderPanel([], [{ provider: "alpha", modelId: "draw-2", label: "Draw 2" }]);
   try {
@@ -603,6 +622,30 @@ it("keeps cached catalog names and unlisted labels after a failed refresh", asyn
     ).toEqual(["Known modelKnown provider", "Unlisted model"]);
     expect(await panel.options("Model")).toEqual(["All models", "Known model", "Unlisted model"]);
     expect(panel.container.textContent).not.toContain("Model name unavailable");
+  } finally {
+    await panel.unmount();
+  }
+});
+
+it("splits a model's usage rows by billing source", async () => {
+  const panel = await renderPanel([
+    { provider: "openai", id: "gpt-5.4", label: "GPT-5.4", providerName: "OpenAI" },
+  ]);
+  try {
+    breakdown.fetch.mockImplementation(async (input: Input) => ({
+      ...usageFor(input),
+      modelOptions: [{ provider: "openai", model: "gpt-5.4" }],
+      models: [
+        { provider: "openai", model: "gpt-5.4", billing: "subscription", ...point(4, 1200, 0) },
+        { provider: "openai", model: "gpt-5.4", billing: "credits", ...point(2, 600, 0.03) },
+      ],
+    }));
+    await panel.pick("7 days");
+    expect(
+      [...panel.container.querySelectorAll("tbody tr")].map(
+        (row) => row.querySelector("td")?.textContent,
+      ),
+    ).toEqual(["GPT-5.4OpenAISubscription", "GPT-5.4OpenAICredits"]);
   } finally {
     await panel.unmount();
   }

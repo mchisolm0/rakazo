@@ -1,7 +1,6 @@
 import type { AgentRuntime } from "@rakazo/adapter-kit";
 import {
   CLAUDE_CODE_PROVIDER_ID,
-  claudeCodeModelIds,
   registerClaudeCodeProvider,
 } from "../providers/cli-model/claude-code/provider.js";
 import { acpAgentRuntime } from "../runtime/acp/acp-runtime.js";
@@ -21,10 +20,7 @@ type PersonalCliRoute = (
  */
 const routes: Record<string, PersonalCliRoute> = {
   [CLAUDE_CODE_PROVIDER_ID]: (modelId, accessCheck) => {
-    const models = registerClaudeCodeProvider(createRuntimeModels(), {
-      modelIds: claudeCodeModelIds(modelId),
-      accessCheck,
-    });
+    const models = registerClaudeCodeProvider(createRuntimeModels(), { modelId, accessCheck });
     return (runtime) => withRuntimeModels(runtime, models);
   },
 };

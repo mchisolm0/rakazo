@@ -1,7 +1,6 @@
 import { t } from "@lingui/core/macro";
 import type {
   BotSecretMetadata,
-  CardSummary,
   ContactFields,
   LoginFieldInput,
   VaultKind,
@@ -27,11 +26,11 @@ import {
 } from "@rakazo/contracts";
 
 export type CredentialAuth = NonNullable<BotSecretMetadata["auth"]>;
-export type CredentialType = CredentialAuth["type"];
 export type VaultItem = BotSecretMetadata & { auth: CredentialAuth };
 export type { VaultBots } from "@rakazo/core";
+
 /** What a save sends: no name for a new item, which the server names from its title. */
-export type VaultDestination = { name?: string; origin?: string; auth: CredentialAuth };
+type VaultDestination = { name?: string; origin?: string; auth: CredentialAuth };
 
 export function vaultKindLabel(kind: VaultKind): string {
   if (kind === "login") return t`Login`;
@@ -64,6 +63,7 @@ export function vaultItemSubtitle(item: BotSecretMetadata): string {
   return sharedSubtitle(item, {
     apiKey: t`API key`,
     expires: (date) => t`Expires ${date}`,
+    expired: (date) => t`Expired ${date}`,
   });
 }
 
@@ -92,7 +92,7 @@ export function vaultKindsPresent(items: readonly BotSecretMetadata[]): VaultKin
   return VAULT_KINDS.filter((kind) => present.has(kind));
 }
 
-/** A search box helps only in a long list. */
+/** A search box helps only in a long list, and stays while a search is active so it can be cleared. */
 export const VAULT_SEARCH_MIN_ITEMS = 8;
 
 /** Puts a saved item in the list, replacing the one with its name. */
@@ -238,7 +238,7 @@ export function typedCardBrand(number: string): string | undefined {
  * The value a save sends for a kind, or undefined when the draft has none to send. A saved login,
  * card, key or variable keeps its value until a new one is typed; a contact always sends its fields.
  */
-export function draftValue(kind: VaultKind, draft: VaultDraft): string | undefined {
+function draftValue(kind: VaultKind, draft: VaultDraft): string | undefined {
   if (kind === "login") {
     const fields = draft.fields.map(({ label, value, hidden }) => ({ label, value, hidden }));
     return LoginSecretValue.safeParse({ fields }).success
@@ -327,9 +327,4 @@ export function billingChoices(items: readonly BotSecretMetadata[]) {
   return items
     .filter((item) => item.auth?.type === "contact")
     .map((item) => ({ key: item.name, label: item.title }));
-}
-
-/** The rows a saved card's detail shows from its summary. */
-export function cardRows(card: CardSummary) {
-  return { number: `•••• ${card.last4}`, expires: cardExpiry(card) };
 }

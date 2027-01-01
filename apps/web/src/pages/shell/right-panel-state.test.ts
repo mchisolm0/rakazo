@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  panelClosesOnEscape,
   readRightPanelState,
   rightPanelStorageKey,
   writeRightPanelState,
@@ -41,15 +42,6 @@ describe("right panel preferences", () => {
     vi.stubGlobal("localStorage", { getItem: () => value });
     expect(readRightPanelState("state")).toEqual({ panel: null });
   });
-  it("reopens an open thread on the Threads list", () => {
-    const entries = new Map<string, string>();
-    vi.stubGlobal("localStorage", {
-      getItem: (key: string) => entries.get(key) ?? null,
-      setItem: (key: string, value: string) => entries.set(key, value),
-    });
-    writeRightPanelState("state", "thread");
-    expect(readRightPanelState("state")).toEqual({ panel: "threads" });
-  });
   it("keeps working when browser storage is unavailable", () => {
     vi.stubGlobal("localStorage", {
       getItem: () => {
@@ -73,5 +65,16 @@ describe("right panel preferences", () => {
     writeRightPanelState(key, "settings");
     writeRightPanelState(key, "create-group");
     expect(readRightPanelState(key)).toEqual({ panel: "settings" });
+  });
+
+  it("closes bot detail, pages and routines panels on Escape unless the computer overlay is open", () => {
+    expect(panelClosesOnEscape("settings", false)).toBe(true);
+    expect(panelClosesOnEscape("pages", false)).toBe(true);
+    expect(panelClosesOnEscape("routines", false)).toBe(true);
+    expect(panelClosesOnEscape("pages", true)).toBe(false);
+    expect(panelClosesOnEscape("routine", false)).toBe(false);
+    expect(panelClosesOnEscape("create-group", false)).toBe(false);
+    expect(panelClosesOnEscape("group-settings", false)).toBe(false);
+    expect(panelClosesOnEscape(null, false)).toBe(false);
   });
 });

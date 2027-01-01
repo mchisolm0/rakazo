@@ -1,10 +1,13 @@
 import { useNativeLinkConfirm } from "@rakazo/chat-ui/native";
 import type { LinkButton } from "@rakazo/contracts";
-import { View } from "react-native";
-import { openExternalUrl } from "../../lib/platform/open-url";
+import { bestEffort } from "@rakazo/logging/best-effort";
+import { Linking, View } from "react-native";
 import { NativeActionButton } from "../native/native-action-button";
 
-/** A bot post's link buttons. A web page opens as a chat link does; an app link hands off. */
+/**
+ * A bot post's link buttons. A web page opens as a chat link does; an app link, whose scheme the
+ * server checked, goes straight to its app.
+ */
 export function LinkButtons({ buttons }: { buttons: LinkButton[] }) {
   const openLink = useNativeLinkConfirm();
   return (
@@ -19,7 +22,7 @@ export function LinkButtons({ buttons }: { buttons: LinkButton[] }) {
           onPress={() =>
             button.url.startsWith("https:")
               ? openLink(button.url)
-              : void openExternalUrl(button.url)
+              : void bestEffort("open app link", Linking.openURL(button.url))
           }
         />
       ))}

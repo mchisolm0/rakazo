@@ -35,15 +35,6 @@ describe("thread route identity", () => {
 });
 
 describe("notification tap routing", () => {
-  it("opens the topic a run in a bot's chat thread was in", () => {
-    expect(
-      notificationOpenTarget({ botId: "bot-1", threadId: "topic-1", topicId: "topic-1" }),
-    ).toEqual({
-      pathname: "/topic",
-      params: { botId: "bot-1", topicId: "topic-1", threadId: "topic-1" },
-    });
-  });
-
   it("opens the bot thread from an Expo push payload", () => {
     expect(
       notificationOpenTarget({
@@ -229,5 +220,28 @@ describe("notification space switch", () => {
         switchFailed: false,
       }).activeSpaceId,
     ).toBe("space-1");
+  });
+});
+
+describe("message notification routes", () => {
+  it("routes bot and group messages, including Android deep links", () => {
+    expect(notificationOpenTarget({ botId: "bot-1", messageId: " msg-1 " })).toEqual({
+      pathname: "/thread",
+      params: { botId: "bot-1", messageId: "msg-1" },
+    });
+    expect(notificationOpenTarget({ groupId: "g", botId: "b", "rakazo.messageId": "m" })).toEqual({
+      pathname: "/group-thread",
+      params: { groupId: "g", messageId: "m" },
+    });
+    expect(
+      notificationOpenTargetFromLink("rakazo://group-thread?groupId=g&messageId=m%2F1"),
+    ).toEqual({
+      pathname: "/group-thread",
+      params: { groupId: "g", messageId: "m/1" },
+    });
+    expect(notificationOpenTarget({ botId: "b", messageId: "  " })).toEqual({
+      pathname: "/thread",
+      params: { botId: "b" },
+    });
   });
 });

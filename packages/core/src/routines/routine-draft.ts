@@ -1,4 +1,5 @@
-import type { Routine, RoutineEmailSenders } from "@rakazo/contracts";
+import type { Routine, RoutineEmailSenders, RoutineSubscription } from "@rakazo/contracts";
+import { subscriptionsFromLegacyRoutine } from "@rakazo/contracts";
 import {
   DAY_MS,
   isEndOfZonedDay,
@@ -17,6 +18,7 @@ export type RoutineDraft = {
   /** Whose mail starts the routine; null without an email trigger. */
   emailSenders: RoutineEmailSenders | null;
   active: boolean;
+  sendToMessagingApp?: boolean;
   /** The zone its schedules run in, kept by a copy; null for a new routine, which takes its creator's. */
   timezone: string | null;
   endsOn: string;
@@ -25,6 +27,24 @@ export type RoutineDraft = {
 /** What a routine saved with a blank name or instruction is given. */
 export const ROUTINE_DEFAULT_NAME = "Routine";
 export const ROUTINE_DEFAULT_PROMPT = "Check in.";
+
+export function routineSubscriptionUpdate(routine: Routine, subscriptions: RoutineSubscription[]) {
+  return {
+    subscriptions,
+    expectedSubscriptions: routine.subscriptions ?? subscriptionsFromLegacyRoutine(routine),
+  };
+}
+
+export function defaultArmRunAtLocal(timezone: string): string {
+  return wallClock(new Date(Date.now() + 60 * 60 * 1000), timezone).slice(0, 16);
+}
+
+export function routineNeedsOneShotArm(
+  routine: Pick<Routine, "nextRunAt" | "lastRunAt">,
+  crons: string[],
+): boolean {
+  return isOneShotRoutineCrons(crons) && !routine.nextRunAt && !routine.lastRunAt;
+}
 
 export function emptyRoutineDraft(): RoutineDraft {
   return {
@@ -38,6 +58,19 @@ export function emptyRoutineDraft(): RoutineDraft {
   };
 }
 
+export function routinePreferenceUpdate(
+  draft: RoutineDraft,
+  routine: Pick<Routine, "sendToMessagingApp">,
+) {
+  const { sendToMessagingApp } = draft;
+  return {
+    ...(sendToMessagingApp !== undefined &&
+    sendToMessagingApp !== (routine.sendToMessagingApp ?? false)
+      ? { sendToMessagingApp }
+      : {}),
+  };
+}
+
 function endsOnDay(routine: Pick<Routine, "endsAt" | "timezone">): string {
   return routine.endsAt ? wallClock(new Date(routine.endsAt), routine.timezone).slice(0, 10) : "";
 }
@@ -45,7 +78,14 @@ function endsOnDay(routine: Pick<Routine, "endsAt" | "timezone">): string {
 export function draftFromRoutine(
   routine: Pick<
     Routine,
-    "name" | "prompt" | "crons" | "emailSenders" | "active" | "endsAt" | "timezone"
+    | "name"
+    | "prompt"
+    | "crons"
+    | "emailSenders"
+    | "active"
+    | "endsAt"
+    | "timezone"
+    | "sendToMessagingApp"
   >,
 ): RoutineDraft {
   return {
@@ -54,6 +94,7 @@ export function draftFromRoutine(
     schedules: routine.crons.map(presetFromCron),
     emailSenders: routine.emailSenders,
     active: routine.active,
+    sendToMessagingApp: routine.sendToMessagingApp ?? false,
     timezone: routine.timezone,
     endsOn: endsOnDay(routine),
   };
@@ -128,6 +169,7 @@ export function routineCopy<
     webhookEnabled?: boolean;
     githubEnabled?: boolean;
     emailSenders?: Routine["emailSenders"];
+    subscriptions?: Routine["subscriptions"];
   },
 >(routine: T, name: string, now = Date.now()): T | null {
   if (isOneShotRoutineCrons(routine.crons)) return null;
@@ -144,37 +186,59 @@ export function routineCopy<
           ...(routine.webhookEnabled !== undefined ? { webhookEnabled: false } : {}),
           ...(routine.githubEnabled !== undefined ? { githubEnabled: false } : {}),
           ...(routine.emailSenders !== undefined ? { emailSenders: null } : {}),
+          ...(routine.subscriptions !== undefined
+            ? {
+                subscriptions: routine.subscriptions.filter((sub) => sub.kind === "chat"),
+              }
+            : {}),
         }),
   };
 }
 
-/** Whether outside events start it (webhook, Git, chat app or email), so it can't use the computer. */
+/** Whether outside events start it (webhook, Git, chat app, email, or Space event), so it can't use the computer. */
 export function routineEventTriggered(
   triggers: Partial<
-    Pick<Routine, "webhookEnabled" | "githubEnabled" | "messageProvider" | "emailSenders">
+    Pick<
+      Routine,
+      "webhookEnabled" | "githubEnabled" | "messageProvider" | "emailSenders" | "subscriptions"
+    >
   >,
 ): boolean {
   return Boolean(
     triggers.webhookEnabled ||
       triggers.githubEnabled ||
       triggers.messageProvider ||
-      triggers.emailSenders,
+      triggers.emailSenders ||
+      (triggers.subscriptions && triggers.subscriptions.length > 0),
   );
+}
+
+/** A routine's event words as a quoted list ("invoice" or "receipt"), to say when it starts. */
+export function quotedEventPhrases(phrases: readonly string[], locale: string): string {
+  const quoted = phrases.map((phrase) => `"${phrase}"`);
+  // Not every mobile engine has ListFormat; a plain list still reads.
+  return typeof Intl.ListFormat === "function"
+    ? new Intl.ListFormat(locale, { type: "disjunction" }).format(quoted)
+    : quoted.join(", ");
 }
 
 /**
  * The "Use my computer" part of an editor's update, given the name and prompt it will send. Turning
  * it on approves the prompt shown, and so does saving an edited prompt or name while it shows on,
- * which would otherwise turn it off on the server. Left out when the viewer isn't offered it, when
- * an outside event starts the routine (the server refuses it) or when nothing it covers changed.
+ * which would otherwise turn it off on the server. Left out when the viewer isn't offered it or
+ * when nothing it covers changed.
  */
 export function routineComputerUpdate(
   routine: Pick<Routine, "useComputer" | "name" | "prompt">,
-  next: { useComputer: boolean | undefined; name: string; prompt: string; eventTriggered: boolean },
+  next: {
+    useComputer: boolean | undefined;
+    name: string;
+    prompt: string;
+    eventTriggered?: boolean;
+  },
 ): { useComputer?: boolean; prompt?: string } {
   if (routine.useComputer === undefined) return {};
   const on = next.useComputer ?? routine.useComputer;
-  if (on && next.eventTriggered) return {};
   if (on !== routine.useComputer)
     return on ? { useComputer: on, prompt: next.prompt } : { useComputer: on };
   return on && (next.prompt !== routine.prompt || next.name !== routine.name)

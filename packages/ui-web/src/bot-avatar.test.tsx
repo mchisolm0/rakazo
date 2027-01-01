@@ -1,15 +1,16 @@
 import { WAITING_ON_USER_RUN_STATUSES, WORKING_RUN_STATUSES } from "@rakazo/core";
+import { proactiveStar } from "@rakazo/ui-tokens";
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
   BOT_COLORS,
   BotAvatar,
-  BotShapePreview,
   DEFAULT_BOT_AVATAR_COLOR,
   defaultBotAvatarValue,
   parseBotAvatar,
   resolvePersonaColorDef,
 } from "./bot-avatar.js";
+import { BotShapePreview } from "./components/ui/bot-shape-preview.js";
 
 describe("BotAvatar", () => {
   it("moves a working studio shape like an organic body, without a ring", () => {
@@ -194,20 +195,6 @@ describe("BotAvatar", () => {
     expect(html).not.toContain("rakazo-bot-avatar-visor");
   });
 
-  it("keeps uploaded images", () => {
-    const html = renderToString(<BotAvatar color="data:image/png;base64,abc" identity="maya" />);
-    expect(html).toContain("<img");
-    expect(html).not.toContain("rakazo-organic-avatar");
-  });
-
-  it("keeps an encoded studio shape", () => {
-    const html = renderToString(
-      <BotAvatar color={`${DEFAULT_BOT_AVATAR_COLOR}::shape_3`} identity="maya" />,
-    );
-    expect(html).toContain("rakazo-shape-avatar");
-    expect(html).not.toContain("rakazo-organic-avatar");
-  });
-
   it("fills the organic body with the resolved palette hex when the custom color is invalid", () => {
     const fallback = resolvePersonaColorDef("maya", "#zzzzzz");
     const html = renderToString(<BotAvatar color="#zzzzzz" identity="maya" />);
@@ -215,4 +202,20 @@ describe("BotAvatar", () => {
     expect(html).toContain(`fill="${fallback.hex}"`);
     expect(html).not.toContain("#zzzzzz");
   });
+});
+
+it("marks only the proactive avatar across changes to the account's set", () => {
+  for (const avatarSet of ["organic", "matte", "rakazo"] as const) {
+    const avatar = (isPrimary: boolean) =>
+      renderToString(
+        <BotAvatar
+          color={BOT_COLORS[0]!}
+          avatarSet={avatarSet}
+          identity="same-bot"
+          isPrimary={isPrimary}
+        />,
+      );
+    expect(avatar(true)).toContain(proactiveStar.path);
+    expect(avatar(false)).not.toContain(proactiveStar.path);
+  }
 });

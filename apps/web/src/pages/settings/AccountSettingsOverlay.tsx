@@ -2,6 +2,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type {
   AccountChatPreferencesPatch,
   AccountSecurity,
+  Bot,
   BotAvatarSet,
   SignInProvider,
 } from "@rakazo/contracts";
@@ -17,18 +18,18 @@ import {
 import {
   Button,
   Field,
+  FieldError,
   FieldLabel,
+  FormActions,
   Input,
-  Label,
   OptionSelect,
-  Switch,
   ToggleGroup,
   ToggleGroupItem,
   toast,
 } from "@rakazo/ui-web";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { AccountAccess, LinkSsoRow } from "../../components/account/AccountAccess";
 import { PasskeySettings } from "../../components/account/PasskeySettings";
 import { ComputerProviderSettings } from "../../components/computers/ComputerProviderSettings";
@@ -36,11 +37,14 @@ import {
   ComputersUnavailableHint,
   computersAreUnavailable,
 } from "../../components/computers/ComputersUnavailableHint";
-import { DesktopUpdateSection } from "../../components/DesktopUpdates";
 import { AccountDataSettings } from "../../components/settings/AccountDataSettings";
 import { ApiKeysSettings } from "../../components/settings/ApiKeysSettings";
 import { McpClientsSettings } from "../../components/settings/McpClientsSettings";
-import { SettingsGroup, SettingsRow } from "../../components/settings/SettingsRows";
+import {
+  SettingsGroup,
+  SettingsRow,
+  SettingsSwitchRow,
+} from "../../components/settings/SettingsRows";
 import { TrustedLinkSitesSettings } from "../../components/settings/TrustedLinkSitesSettings";
 import { authClient } from "../../lib/auth/auth";
 import { fetchAuthCapabilities } from "../../lib/auth/auth-capabilities";
@@ -60,13 +64,18 @@ import {
   deviceChatPreferences,
   useChatPreferences,
 } from "../../lib/preferences/chat-preferences";
+import type { CollectionsRailVisibility } from "../../lib/preferences/collections-rail-pref";
+import { collectionsRailPreference } from "../../lib/preferences/collections-rail-pref";
 import { remoteImagesPreference } from "../../lib/preferences/remote-images-preference";
-import type { AppearancePreference } from "../../lib/preferences/ui-appearance";
-import { getUiAppearancePreference, setUiAppearance } from "../../lib/preferences/ui-appearance";
 import { useQueryUserId, useSave, useSpaceQueries } from "../../lib/query/query";
 import type { RpcClient } from "../../lib/query/rpc";
 import { authErrorText } from "../../lib/query/user-error";
+import { useOrganizations } from "../../lib/spaces/organizations";
+import { AvatarPackPicker } from "../shell/bots/avatar-pack-picker";
+import { CustomAvatarsOption } from "../shell/bots/custom-avatars-option";
+import { AppearancePicker } from "./AppearancePicker";
 import { AppIconPicker } from "./AppIconPicker";
+import { ServerAdminRow } from "./ServerAdminRow";
 
 export type SettingsGeneralProps = {
   email?: string | null;
@@ -80,6 +89,8 @@ export type SettingsGeneralProps = {
   onBotAvatarSetChange?: (set: BotAvatarSet) => Promise<void>;
   onAccountImported?: () => Promise<void>;
   onImportAgent?: () => void;
+  /** Opens a bot's chat, such as the one that makes a set of avatars. */
+  onOpenBot?: (bot: Bot) => void;
 };
 
 export function GeneralSettingsPanels({
@@ -92,6 +103,7 @@ export function GeneralSettingsPanels({
   onBotAvatarSetChange,
   onAccountImported,
   onImportAgent,
+  onOpenBot,
 }: SettingsGeneralProps) {
   const { t } = useLingui();
   const account = accountDisplay({ name, email }, t`You`);
@@ -133,24 +145,16 @@ export function GeneralSettingsPanels({
   }
 
   const [accountSecurity, setAccountSecurity] = useState<AccountSecurity | null>(null);
-  const [locale, setLocale] = useState<UiLocale>(() => getActiveUiLocale());
+  const [pendingLocale, setPendingLocale] = useState<UiLocale | null>(null);
+  const locale = pendingLocale ?? getActiveUiLocale();
   const localeRequestRef = useRef(0);
-  const [appearance, setAppearance] = useState<AppearancePreference>(() =>
-    getUiAppearancePreference(),
-  );
   const sidebarDensity = botsSidebarDensityPreference.use();
   const sidebarDensityLabelId = useId();
-  const botStyleLabelId = useId();
-  const [botStyleError, setBotStyleError] = useState<string | null>(null);
-  const streamRepliesId = useId();
+  const collectionsRail = collectionsRailPreference.use();
+  const collectionsRailLabelId = useId();
   const showToolActivity = toolActivityPreference.use();
-  const showToolActivityId = useId();
   const enterToSend = composerEnterToSendPreference.use();
-  const enterToSendId = useId();
-  const notificationSoundsId = useId();
-  const composerModelId = useId();
   const loadRemoteImages = remoteImagesPreference.use();
-  const loadRemoteImagesId = useId();
   const timezoneId = useId();
   const showPassword = Boolean(
     accountSecurity?.hasPassword && accountSecurity.passwordChangeEnabled !== false,
@@ -178,6 +182,7 @@ export function GeneralSettingsPanels({
   const queries = useSpaceQueries();
   const queryUserId = useQueryUserId();
   const queryClient = useQueryClient();
+  const { organizations } = useOrganizations();
   const meRead = chatPreferencesQuery(queries, queryUserId);
   const { data: me, isLoading: loadingAccount } = useQuery(meRead);
   const chat = useChatPreferences(me?.chatPreferences);
@@ -190,6 +195,7 @@ export function GeneralSettingsPanels({
       );
     },
     stale: [meRead.queryKey],
+    failed: t`Could not save`,
   });
   const chatSaveDisabled = chatSave.pending || loadingAccount;
 
@@ -199,6 +205,10 @@ export function GeneralSettingsPanels({
   }
 
   const deviceTimezone = localTimezone();
+  const botStyle = useSave({
+    save: async (next: BotAvatarSet) => onBotAvatarSetChange?.(next),
+    failed: t`Couldn't update bot style`,
+  });
   const timezoneSave = useSave({
     save: async (next: string, client) => {
       await onTimezoneChange?.(next, client);
@@ -210,6 +220,7 @@ export function GeneralSettingsPanels({
     },
     // Usage is grouped by day in the account's timezone.
     stale: [queries.usage.breakdown.key()],
+    failed: t`Couldn't update your timezone`,
   });
   const timezonePending = timezoneSave.pending;
   const selectedTimezone = timezone ?? deviceTimezone;
@@ -217,10 +228,10 @@ export function GeneralSettingsPanels({
   function chooseLocale(next: UiLocale) {
     if (next === locale) return;
     const requestId = ++localeRequestRef.current;
-    setLocale(next);
-    void setUiLocale(next).then((activated) => {
+    setPendingLocale(next);
+    void setUiLocale(next).then(() => {
       if (requestId !== localeRequestRef.current) return;
-      setLocale(activated);
+      setPendingLocale(null);
     });
   }
 
@@ -264,16 +275,9 @@ export function GeneralSettingsPanels({
                   nameSave.reset();
                 }}
               />
+              {shownNameError ? <FieldError>{shownNameError}</FieldError> : null}
             </Field>
-            {shownNameError ? (
-              <p role="alert" className="text-body-sm text-destructive">
-                {shownNameError}
-              </p>
-            ) : null}
-            <div className="flex items-center gap-3">
-              <Button type="submit" disabled={namePending || !nameDraft.trim()}>
-                <Trans>Save</Trans>
-              </Button>
+            <FormActions>
               <Button
                 type="button"
                 variant="ghost"
@@ -282,7 +286,10 @@ export function GeneralSettingsPanels({
               >
                 <Trans>Cancel</Trans>
               </Button>
-            </div>
+              <Button type="submit" disabled={namePending || !nameDraft.trim()}>
+                <Trans>Save</Trans>
+              </Button>
+            </FormActions>
           </form>
         ) : (
           <SettingsRow
@@ -310,58 +317,25 @@ export function GeneralSettingsPanels({
             }
           />
         )}
+        {me?.serverAdminSetup ? (
+          <ServerAdminRow setup={me.serverAdminSetup} email={me.email} />
+        ) : null}
       </SettingsGroup>
 
       <SettingsGroup title={<Trans>Preferences</Trans>}>
-        <SettingsRow
-          label={<Trans>Appearance</Trans>}
-          control={
-            <AppearancePicker
-              value={appearance}
-              onChange={(next) => {
-                setAppearance(next);
-                setUiAppearance(next);
-              }}
-            />
-          }
-        />
+        <SettingsRow label={<Trans>Appearance</Trans>} control={<AppearancePicker />} />
         {onBotAvatarSetChange ? (
           <SettingsRow
-            label={
-              <span id={botStyleLabelId}>
-                <Trans>Bot style</Trans>
-              </span>
-            }
+            label={<Trans>Bot style</Trans>}
             control={
-              <div className="space-y-1">
-                <ToggleGroup
-                  aria-labelledby={botStyleLabelId}
-                  data-testid="bot-style-select"
-                  value={botAvatarSet ? [botAvatarSet] : []}
-                  onValueChange={([next]) => {
-                    if (!next || next === botAvatarSet) return;
-                    setBotStyleError(null);
-                    onBotAvatarSetChange(next as BotAvatarSet).catch(() =>
-                      setBotStyleError(t`Couldn't update bot style`),
-                    );
-                  }}
-                  spacing={1}
-                  variant="segmented"
-                  className="grid min-w-0 grid-cols-2"
-                >
-                  <ToggleGroupItem value="organic">
-                    <Trans>Original</Trans>
-                  </ToggleGroupItem>
-                  <ToggleGroupItem value="rakazo">
-                    <Trans>Rakazo</Trans>
-                  </ToggleGroupItem>
-                </ToggleGroup>
-                {botStyleError ? (
-                  <p role="alert" className="text-body-sm text-destructive">
-                    {botStyleError}
-                  </p>
-                ) : null}
-              </div>
+              <AvatarPackPicker
+                label={t`Bot style`}
+                value={botStyle.pending ? botStyle.input : botAvatarSet}
+                disabled={botStyle.pending}
+                onChange={(next) => botStyle.run(next)}
+              >
+                {onOpenBot ? <CustomAvatarsOption onOpenBot={onOpenBot} /> : null}
+              </AvatarPackPicker>
             }
           />
         ) : null}
@@ -389,6 +363,36 @@ export function GeneralSettingsPanels({
               </ToggleGroupItem>
               <ToggleGroupItem value="compact" data-testid="bots-sidebar-density-compact">
                 <Trans>Compact</Trans>
+              </ToggleGroupItem>
+            </ToggleGroup>
+          }
+        />
+        <SettingsRow
+          label={
+            <span id={collectionsRailLabelId}>
+              <Trans>Lists in sidebar</Trans>
+            </span>
+          }
+          control={
+            <ToggleGroup
+              aria-labelledby={collectionsRailLabelId}
+              data-testid="collections-rail-visibility-select"
+              value={[collectionsRail]}
+              onValueChange={([next]) => {
+                if (next) collectionsRailPreference.set(next as CollectionsRailVisibility);
+              }}
+              spacing={1}
+              variant="segmented"
+              className="grid min-w-0 grid-cols-3"
+            >
+              <ToggleGroupItem value="auto" data-testid="collections-rail-auto">
+                <Trans>Auto</Trans>
+              </ToggleGroupItem>
+              <ToggleGroupItem value="show" data-testid="collections-rail-show">
+                <Trans>Show</Trans>
+              </ToggleGroupItem>
+              <ToggleGroupItem value="hide" data-testid="collections-rail-hide">
+                <Trans>Hide</Trans>
               </ToggleGroupItem>
             </ToggleGroup>
           }
@@ -423,7 +427,7 @@ export function GeneralSettingsPanels({
               {!sameTimeZone(selectedTimezone, deviceTimezone) ? (
                 <div className="mt-2 flex justify-end">
                   <Button
-                    variant="outline"
+                    variant="secondary"
                     size="sm"
                     className="h-auto max-w-full py-1.5 text-left whitespace-normal"
                     disabled={timezonePending}
@@ -436,121 +440,89 @@ export function GeneralSettingsPanels({
                   </Button>
                 </div>
               ) : null}
-              {timezoneSave.error ? (
-                <p role="alert" className="mt-2 text-right text-body-sm text-destructive">
-                  {t`Couldn't update your timezone`}
-                </p>
-              ) : null}
             </SettingsRow>
           </div>
         ) : null}
       </SettingsGroup>
 
+      {organizations.length > 1 && me?.chatPreferences?.unifiedInbox !== undefined ? (
+        <SettingsGroup title={<Trans>Inbox</Trans>}>
+          <SettingsSwitchRow
+            label={<Trans>Unified inbox</Trans>}
+            checked={me.chatPreferences.unifiedInbox}
+            disabled={chatSaveDisabled}
+            onCheckedChange={(unifiedInbox) => chatSave.run({ unifiedInbox })}
+          />
+        </SettingsGroup>
+      ) : null}
       <SettingsGroup title={<Trans>Chat</Trans>}>
-        <SettingsRow
-          label={
-            <Label htmlFor={enterToSendId} className="text-body font-normal text-foreground">
-              <Trans>Send with Enter</Trans>
-            </Label>
-          }
-          control={
-            <Switch
-              id={enterToSendId}
-              data-testid="composer-enter-to-send-toggle"
-              checked={enterToSend}
-              onCheckedChange={(checked) => composerEnterToSendPreference.set(checked)}
-            />
-          }
+        <SettingsSwitchRow
+          label={<Trans>Send with Enter</Trans>}
+          data-testid="composer-enter-to-send-toggle"
+          checked={enterToSend}
+          onCheckedChange={(checked) => composerEnterToSendPreference.set(checked)}
         />
-        <SettingsRow
-          label={
-            <Label htmlFor={composerModelId} className="text-body font-normal text-foreground">
-              <Trans>Model picker in chat</Trans>
-            </Label>
-          }
-          control={
-            <Switch
-              id={composerModelId}
-              data-testid="composer-model-picker-toggle"
-              checked={chat.composerModelPicker}
-              disabled={chatSaveDisabled}
-              onCheckedChange={(checked) => changeChatPreference("composerModelPicker", checked)}
-            />
-          }
+        <SettingsSwitchRow
+          label={<Trans>Model picker in chat</Trans>}
+          data-testid="composer-model-picker-toggle"
+          checked={chat.composerModelPicker}
+          disabled={chatSaveDisabled}
+          onCheckedChange={(checked) => changeChatPreference("composerModelPicker", checked)}
         />
-        <SettingsRow
-          label={
-            <Label htmlFor={streamRepliesId} className="text-body font-normal text-foreground">
-              <Trans>Stream replies</Trans>
-            </Label>
-          }
-          control={
-            <Switch
-              id={streamRepliesId}
-              data-testid="response-streaming-toggle"
-              checked={chat.streamReplies}
-              disabled={chatSaveDisabled}
-              onCheckedChange={(checked) => changeChatPreference("streamReplies", checked)}
-            />
-          }
+        {me?.chatPreferences?.shortReplies !== undefined && (
+          <SettingsSwitchRow
+            label={<Trans>Short replies in new chats</Trans>}
+            description={
+              <Trans>
+                New bots reply in short texts. You can change this in each bot’s settings.
+              </Trans>
+            }
+            data-testid="short-replies-toggle"
+            checked={me.chatPreferences.shortReplies}
+            disabled={chatSaveDisabled}
+            onCheckedChange={(shortReplies) => chatSave.run({ shortReplies })}
+          />
+        )}
+        <SettingsSwitchRow
+          label={<Trans>Stream replies</Trans>}
+          data-testid="response-streaming-toggle"
+          checked={chat.streamReplies}
+          disabled={chatSaveDisabled}
+          onCheckedChange={(checked) => changeChatPreference("streamReplies", checked)}
         />
-        <SettingsRow
-          label={
-            <Label htmlFor={showToolActivityId} className="text-body font-normal text-foreground">
-              <Trans>Show tool activity</Trans>
-            </Label>
-          }
-          control={
-            <Switch
-              id={showToolActivityId}
-              data-testid="tool-activity-toggle"
-              checked={showToolActivity}
-              onCheckedChange={(checked) => toolActivityPreference.set(checked)}
-            />
-          }
+        <SettingsSwitchRow
+          label={<Trans>Show tool activity and thinking</Trans>}
+          data-testid="tool-activity-toggle"
+          checked={showToolActivity}
+          onCheckedChange={(checked) => toolActivityPreference.set(checked)}
         />
-        <SettingsRow
-          label={
-            <Label htmlFor={loadRemoteImagesId} className="text-body font-normal text-foreground">
-              <Trans>Load web images automatically</Trans>
-            </Label>
-          }
-          control={
-            <Switch
-              id={loadRemoteImagesId}
-              data-testid="remote-images-toggle"
-              checked={loadRemoteImages}
-              onCheckedChange={(checked) => remoteImagesPreference.set(checked)}
-            />
-          }
+        <SettingsSwitchRow
+          label={<Trans>Load web images automatically</Trans>}
+          data-testid="remote-images-toggle"
+          checked={loadRemoteImages}
+          onCheckedChange={(checked) => remoteImagesPreference.set(checked)}
         />
+        {me?.chatPreferences?.openLinksWithoutPrompt !== undefined ? (
+          <SettingsSwitchRow
+            label={<Trans>Open links without asking</Trans>}
+            description={<Trans>A link from a bot can lead somewhere other than it shows.</Trans>}
+            data-testid="open-links-without-prompt-toggle"
+            checked={me.chatPreferences.openLinksWithoutPrompt}
+            disabled={chatSaveDisabled}
+            onCheckedChange={(openLinksWithoutPrompt) => chatSave.run({ openLinksWithoutPrompt })}
+          />
+        ) : null}
       </SettingsGroup>
 
       {desktopBridge() && me?.chatPreferences?.notificationSounds !== undefined ? (
         <SettingsGroup title={<Trans>Notifications</Trans>}>
-          <SettingsRow
-            label={
-              <Label
-                htmlFor={notificationSoundsId}
-                className="text-body font-normal text-foreground"
-              >
-                <Trans>Sound for alerts that need attention</Trans>
-              </Label>
-            }
-            control={
-              <Switch
-                id={notificationSoundsId}
-                checked={me.chatPreferences.notificationSounds}
-                disabled={chatSaveDisabled}
-                onCheckedChange={(notificationSounds) => chatSave.run({ notificationSounds })}
-              />
-            }
+          <SettingsSwitchRow
+            label={<Trans>Notification sounds</Trans>}
+            checked={me.chatPreferences.notificationSounds}
+            disabled={chatSaveDisabled}
+            onCheckedChange={(notificationSounds) => chatSave.run({ notificationSounds })}
           />
         </SettingsGroup>
-      ) : null}
-
-      {chatSave.error ? (
-        <p role="alert" className="text-body-sm text-destructive">{t`Could not save`}</p>
       ) : null}
 
       <TrustedLinkSitesSettings />
@@ -578,6 +550,7 @@ export function GeneralSettingsPanels({
 
       <SettingsGroup title={<Trans>Data</Trans>} data-testid="account-data">
         <AccountDataSettings onImported={onAccountImported} onImportAgent={onImportAgent} />
+        <RecordingSettings />
         <AccountAccess onSecurity={setAccountSecurity} />
       </SettingsGroup>
     </div>
@@ -606,7 +579,10 @@ export function ComputerSettingsPanel({
   const [hintShown, setHintShown] = useState(unavailable);
   if (unavailable && !hintShown) setHintShown(true);
   return (
-    <div data-testid="computers-setup-settings" className="space-y-4">
+    <div
+      data-testid="computers-setup-settings"
+      className="space-y-4 [&:not(:has([data-slot=settings-row],[data-testid=computers-unavailable-hint]))]:hidden"
+    >
       {setup && hintShown ? (
         <ComputersUnavailableHint
           className="text-body-sm leading-relaxed text-muted-foreground"
@@ -625,14 +601,6 @@ export function ComputerSettingsPanel({
           {children}
         </SettingsGroup>
       </div>
-    </div>
-  );
-}
-
-export function UpdatesSettingsPanel() {
-  return (
-    <div className="space-y-5">
-      <DesktopUpdateSection />
     </div>
   );
 }
@@ -746,19 +714,15 @@ function ChangePasswordRow({ email }: { email?: string | null }) {
               onChange={setConfirmation}
             />
           </div>
-          {error ? (
-            <p role="alert" className="mt-3 text-body-sm text-destructive">
-              {error}
-            </p>
-          ) : null}
-          <div className="mt-4 flex items-center gap-3">
-            <Button type="submit" disabled={pending || !currentPassword || !newPassword}>
-              {pending ? <Trans>Changing…</Trans> : <Trans>Save</Trans>}
-            </Button>
+          {error ? <FieldError className="mt-3">{error}</FieldError> : null}
+          <FormActions className="mt-4">
             <Button type="button" variant="ghost" disabled={pending} onClick={close}>
               <Trans>Cancel</Trans>
             </Button>
-          </div>
+            <Button type="submit" disabled={pending || !currentPassword || !newPassword}>
+              {pending ? <Trans>Changing…</Trans> : <Trans>Save</Trans>}
+            </Button>
+          </FormActions>
         </form>
       ) : null}
     </SettingsRow>
@@ -796,45 +760,6 @@ function SettingsPasswordInput({
   );
 }
 
-function AppearancePicker({
-  value,
-  onChange,
-}: {
-  value: AppearancePreference;
-  onChange: (next: AppearancePreference) => void;
-}) {
-  const { t } = useLingui();
-  const options: { value: AppearancePreference; label: string }[] = [
-    { value: "system", label: t`System` },
-    { value: "light", label: t`Light` },
-    { value: "dark", label: t`Dark` },
-  ];
-
-  return (
-    <ToggleGroup
-      aria-label={t`Appearance`}
-      data-testid="ui-appearance-select"
-      value={[value]}
-      onValueChange={([next]) => {
-        if (next) onChange(next as AppearancePreference);
-      }}
-      spacing={1}
-      variant="segmented"
-      className="grid min-w-0 grid-cols-3"
-    >
-      {options.map((option) => (
-        <ToggleGroupItem
-          key={option.value}
-          value={option.value}
-          data-testid={`ui-appearance-${option.value}`}
-        >
-          {option.label}
-        </ToggleGroupItem>
-      ))}
-    </ToggleGroup>
-  );
-}
-
 function UiLocalePicker({
   value,
   onChange,
@@ -855,5 +780,29 @@ function UiLocalePicker({
       value={value}
       onValueChange={onChange}
     />
+  );
+}
+
+const Recordings = lazy(async () => ({
+  default: (await import("../shell/meetings/in-person-meeting")).InPersonMeeting,
+}));
+function RecordingSettings() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <SettingsRow
+        label={<Trans>Meeting recordings</Trans>}
+        control={
+          <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>
+            <Trans>Manage</Trans>
+          </Button>
+        }
+      />
+      {open ? (
+        <Suspense>
+          <Recordings onClose={() => setOpen(false)} />
+        </Suspense>
+      ) : null}
+    </>
   );
 }

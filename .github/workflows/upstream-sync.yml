@@ -2,7 +2,8 @@ name: upstream sync
 
 # Fork only. Merges upstream's main into this fork's main every morning, so the fork's own
 # changes ride on the newest Rakazo. A clean merge pushes straight to main, where ci runs the tests
-# that gate the mobile update and the desktop server deploy. A conflict fails this run: merge
+# that gate the mobile update and the desktop server deploy. A conflict fails this run and opens
+# an issue, since conflicts only grow while nobody notices: merge
 # upstream/main into a branch by hand and open a PR, merged with a merge commit, never a squash.
 on:
   schedule:
@@ -11,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: upstream-sync
@@ -28,6 +30,7 @@ jobs:
           # A GITHUB_TOKEN push starts no workflows and cannot change workflow files, and an
           # upstream merge needs both.
           GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          ISSUE_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -39,12 +42,13 @@ jobs:
             echo "$result" | jq -r '.message' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          {
-            echo "### Upstream sync needs a hand"
-            echo
-            echo "$result"
-            echo
-            echo "Merge upstream/main into a branch, resolve the conflicts, and merge its PR with a merge commit."
-          } >> "$GITHUB_STEP_SUMMARY"
+          title="Upstream sync needs a hand"
+          body="$(printf '%s\n\n%s\n' "$result" "Merge upstream/main into a branch, resolve the conflicts, and merge its PR with a merge commit.")"
+          printf '### %s\n\n%s\n' "$title" "$body" >> "$GITHUB_STEP_SUMMARY"
           echo "$result" >&2
+          export GH_TOKEN="$ISSUE_TOKEN"
+          open="$(gh issue list -R "$REPO" --state open --search "in:title \"$title\"" --json number --jq length)"
+          if [[ "$open" == 0 ]]; then
+            gh issue create -R "$REPO" --title "$title" --body "$body"
+          fi
           exit 1

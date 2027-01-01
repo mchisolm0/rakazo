@@ -12,18 +12,11 @@ import { deferred } from "@rakazo/core/test-async";
 import type { PrismaClient } from "@rakazo/db";
 import { configureProviderTransactionPool, runProviderTransaction } from "@rakazo/db";
 import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RouterDeps } from "../router.js";
 import { appHandler, createRouter, handle } from "../router-test-support.js";
 
-const markAppConnected = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock("../account/onboarding.js", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  markAppConnected,
-}));
-
 describe("connections.complete", () => {
-  beforeEach(() => markAppConnected.mockClear());
   it.each([
     ["complete", false],
     ["complete", true],
@@ -74,6 +67,7 @@ describe("connections.complete", () => {
         },
         $executeRaw: vi.fn(),
         $queryRaw: vi.fn(async () => [{ locked: true }]),
+        spacePolicy: { findUnique: async () => null },
       };
       const prisma = {
         ...client,
@@ -187,6 +181,7 @@ describe("connections.complete", () => {
         const tx = {
           $executeRaw: vi.fn().mockResolvedValue(undefined),
           $queryRaw: vi.fn().mockResolvedValue([{ locked: true }]),
+          spacePolicy: { findUnique: async () => null },
           connection: {
             findFirst: vi
               .fn()
@@ -366,6 +361,7 @@ describe("connections.complete", () => {
     const readsBySpace = new Map<string, number>();
     const tx = {
       $queryRaw: vi.fn().mockResolvedValue([{ locked: true }]),
+      spacePolicy: { findUnique: async () => null },
       connection: {
         findFirst: vi.fn(
           async ({ where }: { where: { spaceId?: string; providerRef?: string } }) => {
@@ -444,9 +440,8 @@ describe("connections.complete", () => {
     installLogger(createLogger({ service: "rakazo-api", level: "off", sinks: [] }));
   });
 
-  function pollFixture(status: string, metadata?: unknown) {
+  function pollFixture(status: string) {
     const row = {
-      metadata,
       id: "conn-1",
       spaceId: "workspace-1",
       userId: "user-1",
@@ -482,6 +477,7 @@ describe("connections.complete", () => {
       connection,
       $executeRaw: vi.fn(async () => undefined),
       $queryRaw: vi.fn(async () => [{ locked: true }]),
+      spacePolicy: { findUnique: async () => null },
     };
     const transaction = { open: false };
     const prisma = {
@@ -764,28 +760,6 @@ describe("connections.complete", () => {
     expect(row.providerRef).toBe("account-1");
   });
 
-  it("connects a retry's own sign-in while an abandoned earlier attempt stays pending", async () => {
-    const { complete, connector, connection, row } = pollFixture("pending");
-    row.providerRef = "request-2";
-    connection.findMany.mockResolvedValue([
-      { providerRef: "request-1", status: "pending" },
-    ] as never);
-    const resolveConnectedAccountId = vi.fn(async (_userId: string, _slug: string, ref: string) =>
-      ref === "request-2" ? "account-2" : undefined,
-    );
-    Object.assign(connector, { resolveConnectedAccountId });
-
-    await expect(complete()).resolves.toMatchObject({ body: { json: { status: "connected" } } });
-    expect(row.providerRef).toBe("account-2");
-    expect(resolveConnectedAccountId).not.toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      "request-1",
-      expect.anything(),
-      expect.anything(),
-    );
-  });
-
   it("retries an identity lookup failure before connecting the account", async () => {
     const { complete, connector, row } = pollFixture("pending");
     row.providerRef = "request-1";
@@ -987,37 +961,7 @@ describe("connections.complete", () => {
     ]);
   });
 
-  it("updates the chat card the connection started from once, on the poll that connects it", async () => {
-    const origin = { botId: "bot-1", threadId: "thread-1", messageId: "message-1" };
-    const { complete } = pollFixture("pending", { attempt: "attempt-1", origin });
-
-    for (let poll = 0; poll < 3; poll += 1) {
-      await expect(complete()).resolves.toMatchObject({ body: { json: { status: "connected" } } });
-    }
-    expect(markAppConnected).toHaveBeenCalledOnce();
-    expect(markAppConnected).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ userId: "user-1" }),
-      "bot-1",
-      "gmail",
-      "composio",
-      "thread-1",
-      "message-1",
-      undefined,
-      true,
-    );
-  });
-
-  it("connects the row even when its card cannot be updated", async () => {
-    const { complete } = pollFixture("pending", {
-      origin: { botId: "bot-1", threadId: "thread-1" },
-    });
-    markAppConnected.mockRejectedValueOnce(new Error("thread gone"));
-
-    await expect(complete()).resolves.toMatchObject({ body: { json: { status: "connected" } } });
-  });
-
-  it("records the credential and updates the card once when the catalog finds the app connected", async () => {
+  async function syncCatalogTwice(policy: unknown) {
     const createdAt = new Date("2026-08-26T00:00:00.000Z");
     const row = {
       id: "conn-1",
@@ -1025,7 +969,6 @@ describe("connections.complete", () => {
       displayName: "Gmail",
       status: "pending",
       createdAt,
-      metadata: { attempt: "a", origin: { botId: "bot-1", threadId: "thread-1" } },
     };
     const connection = {
       findMany: vi.fn(async () => [{ ...row }]),
@@ -1037,7 +980,14 @@ describe("connections.complete", () => {
     };
     const prisma = {
       connection,
-      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ connection })),
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          connection,
+          spacePolicy: { findUnique: async () => policy },
+          spaceMember: { findUnique: async () => ({ role: "member" }) },
+          $queryRaw: async () => [],
+        }),
+      ),
     } as unknown as PrismaClient;
     const provider = {
       describe: () => ({ id: "composio" }),
@@ -1082,6 +1032,11 @@ describe("connections.complete", () => {
 
     await client.connections.catalog({ connectorId: "composio" });
     await client.connections.catalog({ connectorId: "composio" });
+    return { row, sink, analytics, createdAt };
+  }
+
+  it("records the credential once when the catalog finds the app connected", async () => {
+    const { sink, analytics, createdAt } = await syncCatalogTwice(null);
 
     const events = sink.events.filter((event) => event.message === "security.event");
     expect(events).toHaveLength(1);
@@ -1092,19 +1047,18 @@ describe("connections.complete", () => {
     expect(analytics.capture.mock.calls).toEqual([
       ["user-1", { name: "tool_connected", app: "gmail" }, { id: "conn-1", at: createdAt }],
     ]);
-    // The catalog connected it before any callback could, so it updates the card itself.
-    expect(markAppConnected).toHaveBeenCalledOnce();
-    expect(markAppConnected).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ userId: "user-1" }),
-      "bot-1",
-      "gmail",
-      "composio",
-      "thread-1",
-      undefined,
-      undefined,
-      true,
-    );
+  });
+
+  it("leaves a sign-in pending when the Space blocks its app", async () => {
+    const { row, analytics } = await syncCatalogTwice({
+      modelProvider: null,
+      modelId: null,
+      membersCreateBots: true,
+      restrictTools: true,
+      allowedTools: [],
+    });
+    expect(row.status).toBe("pending");
+    expect(analytics.capture).not.toHaveBeenCalled();
   });
 
   it("records nothing while the connection is still pending", async () => {

@@ -30,50 +30,36 @@ export const UsageRecordSchema = z.object({
 
 export type UsageRecord = z.infer<typeof UsageRecordSchema>;
 
-export const UsageTotalFieldSchema = z.enum([
+const UsageFigureSchema = z.enum([
   "inputTokens",
   "outputTokens",
   "totalTokens",
   "costUsd",
-  "apiCostUsd",
+  "cachedTokens",
 ]);
-export type UsageTotalField = z.infer<typeof UsageTotalFieldSchema>;
+export type UsageFigure = z.infer<typeof UsageFigureSchema>;
+/** The figures here that add up only the calls that reported them; some did not. */
+const PartialFiguresSchema = z.array(UsageFigureSchema).optional();
 
-/**
- * Each token and cost total sums the calls that report that figure, and is null when none do.
- * `incomplete` names the totals that leave out calls without one, so they read as a floor.
- */
+/** A figure is null when no counted call is known to have used any. */
 const UsageTotalsSchema = z.object({
   inputTokens: z.number().nullable(),
   outputTokens: z.number().nullable(),
   totalTokens: z.number().nullable().optional(),
   costUsd: z.number().nullable().optional(),
   modelCalls: z.number().optional(),
-  incomplete: z.array(UsageTotalFieldSchema).optional(),
 });
-/**
- * The cost at list API prices: each call's own cost, or for a call without one (such as one a
- * subscription covers) its tokens at the model's list price. Null when neither is known.
- */
-const ApiCost = {
-  apiCostUsd: z.number().nullable(),
-  /** List prices make up part of it, so it is an estimate. */
-  apiCostEstimated: z.boolean(),
-};
-// Optional on the summary: servers from before it send only the real cost.
-const OptionalApiCost = z.object(ApiCost).partial().shape;
+/** List prices make up part of the cost, for calls that recorded none, such as a subscription's. */
+const CostEstimatedSchema = z.boolean().optional();
+const UsageRowSchema = UsageTotalsSchema.required().extend({
+  partial: PartialFiguresSchema,
+  costEstimated: CostEstimatedSchema,
+});
 export const UsageSummarySchema = UsageTotalsSchema.extend({
-  ...OptionalApiCost,
+  partial: PartialFiguresSchema,
+  costEstimated: CostEstimatedSchema,
   runs: z.number(),
-  models: z
-    .array(
-      UsageTotalsSchema.required().extend({
-        ...OptionalApiCost,
-        provider: z.string(),
-        model: z.string(),
-      }),
-    )
-    .optional(),
+  models: z.array(UsageRowSchema.extend({ provider: z.string(), model: z.string() })).optional(),
 });
 export type UsageSummary = z.infer<typeof UsageSummarySchema>;
 
@@ -91,21 +77,29 @@ export const UsageBreakdownInputSchema = z.object({
 });
 export type UsageBreakdownInput = z.infer<typeof UsageBreakdownInputSchema>;
 
-export const UsageBreakdownModelSchema = UsageTotalsSchema.required().extend({
-  ...ApiCost,
+export const UsageBillingSourceSchema = z.enum([
+  "subscription",
+  "api_key",
+  "custom_endpoint",
+  "credits",
+  "organization",
+  "deployment",
+]);
+export type UsageBillingSource = z.infer<typeof UsageBillingSourceSchema>;
+
+export const UsageBreakdownModelSchema = UsageRowSchema.extend({
   provider: z.string(),
   model: z.string(),
-  /** Input read from the provider's cache, which `inputTokens` leaves out; null when any call lacks the figure. */
+  /** Who paid for these calls; null/omitted for rows recorded before billing was tracked. */
+  billing: UsageBillingSourceSchema.nullable().optional(),
+  /** Input read from the provider's cache, which `inputTokens` leaves out. */
   cachedTokens: z.number().nullable(),
 });
-export type UsageBreakdownModel = z.infer<typeof UsageBreakdownModelSchema>;
 
-export const UsageBreakdownPointSchema = UsageTotalsSchema.required().extend({
-  ...ApiCost,
+export const UsageBreakdownPointSchema = UsageRowSchema.extend({
   /** The bucket's first day in the member's timezone, YYYY-MM-DD. */
   date: z.string(),
 });
-export type UsageBreakdownPoint = z.infer<typeof UsageBreakdownPointSchema>;
 
 export const UsageBreakdownBotSchema = z.object({
   id: Id,
@@ -118,11 +112,11 @@ export const UsageBreakdownBotSchema = z.object({
   totalTokens: z.number().nullable(),
   costUsd: z.number().nullable(),
   modelCalls: z.number(),
-  incomplete: z.array(UsageTotalFieldSchema),
+  partial: PartialFiguresSchema,
 });
 export type UsageBreakdownBot = z.infer<typeof UsageBreakdownBotSchema>;
 
-export const UsageBreakdownRoutineSchema = UsageTotalsSchema.required().extend({
+export const UsageBreakdownRoutineSchema = UsageRowSchema.extend({
   /**
    * Null for everything no routine started: chats, messages from other bots, background work,
    * and the runs of a routine that was since deleted.
@@ -133,7 +127,6 @@ export const UsageBreakdownRoutineSchema = UsageTotalsSchema.required().extend({
   botName: z.string().nullable(),
   runs: z.number(),
 });
-export type UsageBreakdownRoutine = z.infer<typeof UsageBreakdownRoutineSchema>;
 
 export const UsageBreakdownSchema = z.object({
   range: UsageDateRangeSchema,
@@ -141,7 +134,11 @@ export const UsageBreakdownSchema = z.object({
   bots: z.array(UsageBreakdownBotSchema),
   /** Every model used in the range, for the model selector. */
   modelOptions: z.array(z.object({ provider: z.string(), model: z.string() })),
-  totals: UsageTotalsSchema.required().extend({ ...ApiCost, runs: z.number() }),
+  totals: UsageRowSchema.extend({
+    runs: z.number(),
+    /** Calls with no recorded price, whose spend no cost here includes. */
+    unpricedCalls: z.number().optional(),
+  }),
   models: z.array(UsageBreakdownModelSchema),
   /** The selection split by the routine that started each run, largest first. */
   routines: z.array(UsageBreakdownRoutineSchema),
@@ -158,24 +155,53 @@ export const PlanLimitWindowSchema = z.object({
   resetsAt: z.string().nullable(),
 });
 export type PlanLimitWindow = z.infer<typeof PlanLimitWindowSchema>;
+
+/** Freshness of a provider subscription allowance reading. */
+const PlanLimitsStatusSchema = z.enum(["ok", "stale", "unavailable"]);
+export type PlanLimitsStatus = z.infer<typeof PlanLimitsStatusSchema>;
+
 /** A subscription connection's allowances, as its provider last reported them. */
-export const PlanLimitsSchema = z.object({
-  credentialId: z.string(),
-  /** The subscription's name. */
-  name: z.string(),
-  /** The connection's own name, which tells two sign-ins to one subscription apart. */
-  label: z.string(),
-  windows: z.array(PlanLimitWindowSchema).min(1),
-});
+export const PlanLimitsSchema = z
+  .object({
+    credentialId: z.string(),
+    /** The subscription's name. */
+    name: z.string(),
+    /** The connection's own name, which tells two sign-ins to one subscription apart. */
+    label: z.string(),
+    /** Freshness of the reading; omitted by older servers means "ok". */
+    status: PlanLimitsStatusSchema.optional(),
+    /** ISO timestamp of the last successful provider read, if any. */
+    fetchedAt: z.string().nullable().optional(),
+    windows: z.array(PlanLimitWindowSchema),
+  })
+  .refine((plan) => plan.windows.length > 0 || plan.status === "unavailable", {
+    message: "Available plan limits must include at least one window",
+  });
 export type PlanLimits = z.infer<typeof PlanLimitsSchema>;
+
+export const PlanLimitsInputSchema = z
+  .object({
+    refresh: z.boolean().optional(),
+    /** Limit `refresh` to one connection; other eligible connections reuse their cache. */
+    credentialId: Id.optional(),
+    /** Opt-in for clients that render unavailable states (`windows: []`); omitted keeps only readable plans for older clients. */
+    includeUnavailable: z.boolean().optional(),
+  })
+  .optional();
+
+/** Remaining percentage of one allowance window, clamped to 0..100. */
+export function planWindowRemainingPercent(window: Pick<PlanLimitWindow, "usedPercent">): number {
+  return Math.min(100, Math.max(0, 100 - window.usedPercent));
+}
 
 /**
  * How used the subscription with the most room is. Each one is only as open as its fullest
  * allowance, so a nearly spent session on one plan does not read as the member being out.
  */
 export function planUsagePercent(plans: readonly PlanLimits[]): number | null {
-  if (!plans.length) return null;
+  const readable = plans.filter((plan) => plan.windows.length > 0);
+  if (!readable.length) return null;
   return Math.min(
-    ...plans.map((plan) => Math.max(...plan.windows.map((window) => window.usedPercent))),
+    ...readable.map((plan) => Math.max(...plan.windows.map((window) => window.usedPercent))),
   );
 }

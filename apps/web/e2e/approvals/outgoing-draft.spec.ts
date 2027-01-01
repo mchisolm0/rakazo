@@ -4,30 +4,14 @@ import { captureScreenshot } from "../helpers/helpers";
 test("an outgoing email can be reviewed and edited before sending", async ({ page }, testInfo) => {
   await page.goto("/e2e/fixtures/gallery.html?embed&scenario=approvals&theme=dark");
   const draft = page.getByTestId("outgoing-draft-card");
-  await expect(draft.getByText("alex@example.test")).toBeVisible();
   await expect(draft.getByRole("textbox", { name: "To" })).toHaveValue("sam@example.test");
+  await expect(draft.getByRole("textbox", { name: "Cc" })).toHaveValue("alex@example.test");
   await expect(draft.getByRole("textbox", { name: "Subject" })).toHaveValue("Friday handoff");
   await expect(draft.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
-  await expect(draft.getByRole("button", { name: "Save draft", exact: true })).toHaveCount(0);
   await draft.scrollIntoViewIfNeeded();
   const screenshot = testInfo.outputPath("outgoing-email-draft.png");
   await draft.screenshot({ path: screenshot, animations: "disabled", caret: "hide" });
   await testInfo.attach("outgoing-email-draft", { contentType: "image/png", path: screenshot });
-
-  await draft.getByRole("button", { name: "Cc", exact: true }).click();
-  await expect(draft.getByRole("textbox", { name: "Cc" })).toBeVisible();
-  await draft.getByRole("textbox", { name: "Cc" }).fill("bad-cc");
-  await expect(draft.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
-  await expect(draft.getByRole("button", { name: "Save draft", exact: true })).toBeDisabled();
-  await draft.getByRole("textbox", { name: "Cc" }).fill("pat@example.test, lee@example.test");
-  await expect(draft.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
-  await expect(draft.getByRole("button", { name: "Save draft", exact: true })).toBeEnabled();
-  const editedScreenshot = testInfo.outputPath("outgoing-email-draft-edited.png");
-  await draft.screenshot({ path: editedScreenshot, animations: "disabled", caret: "hide" });
-  await testInfo.attach("outgoing-email-draft-edited", {
-    contentType: "image/png",
-    path: editedScreenshot,
-  });
 
   await draft.getByRole("textbox", { name: "To" }).fill("invalid");
   await expect(draft.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
@@ -41,6 +25,23 @@ test("an outgoing email can be reviewed and edited before sending", async ({ pag
     "Could you review this on Thursday?",
   );
   await expect(draft.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+});
+
+test("a public reply can be edited and posted without a recipient", async ({ page }, testInfo) => {
+  await page.goto("/e2e/fixtures/gallery.html?embed&scenario=post-draft&theme=light");
+  const draft = page.getByTestId("outgoing-draft-card");
+  await expect(draft).toContainText("X reply");
+  await expect(draft.getByRole("link", { name: "View post" })).toHaveAttribute(
+    "href",
+    "https://x.com/i/web/status/1900000000000000000",
+  );
+  await expect(draft.getByRole("textbox", { name: "To" })).toHaveCount(0);
+  await expect(draft.getByRole("button", { name: "Post", exact: true })).toBeEnabled();
+  await draft.scrollIntoViewIfNeeded();
+  await captureScreenshot(page, testInfo, "outgoing-post-draft");
+
+  await draft.getByRole("textbox", { name: "Message" }).fill(" ");
+  await expect(draft.getByRole("button", { name: "Post", exact: true })).toBeDisabled();
 });
 
 test("a batched app action approval shows its details and controls", async ({ page }, testInfo) => {

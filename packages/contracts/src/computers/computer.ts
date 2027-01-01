@@ -4,12 +4,35 @@ import type { ProviderSettingsField } from "../models/provider-settings.js";
 import { ProviderSettingsFieldSchema } from "../models/provider-settings.js";
 import type { SettingsScope } from "../settings-scope.js";
 
+/** Null uses the computer image's browser. Only explicit choices download an extra browser. */
+export const ComputerBrowserSchema = z.enum(["camouwolf"]);
+export type ComputerBrowser = z.infer<typeof ComputerBrowserSchema>;
+
 export const ComputerModeSchema = z.enum(["team", "dedicated"]);
 export type ComputerMode = z.infer<typeof ComputerModeSchema>;
 
 /** How big a machine a cloud computer runs on. Providers without sizes ignore it. */
 export const ComputerSizeSchema = z.enum(["standard", "large", "xlarge"]);
 export type ComputerSize = z.infer<typeof ComputerSizeSchema>;
+
+/** How big a machine an ephemeral dev sandbox runs on. Defaults to `small`. */
+export const DevSandboxSizeSchema = z.enum(["small", ...ComputerSizeSchema.options]);
+export type DevSandboxSize = z.infer<typeof DevSandboxSizeSchema>;
+
+/**
+ * Every state a stored computer row can be in. `suspending` is a claim while it stops or is
+ * replaced, and `quarantined` holds a machine whose stop was never confirmed until it is replaced.
+ */
+const ComputerStateSchema = z.enum([
+  "stopped",
+  "booting",
+  "running",
+  "suspending",
+  "suspended",
+  "quarantined",
+  "error",
+]);
+export type ComputerState = z.infer<typeof ComputerStateSchema>;
 
 export const COMPUTER_UPDATE_STAGES = [
   "preparing",
@@ -33,15 +56,45 @@ export type ComputerUpdate = z.infer<typeof ComputerUpdateSchema>;
 /** The error code of a restore refused because the computer is running. */
 export const COMPUTER_RUNNING_ERROR = "COMPUTER_RUNNING";
 
+/** The error code of an action refused because another run holds the computer. */
+export const COMPUTER_BUSY_ERROR = "COMPUTER_BUSY";
+
 /** An earlier saved copy of a computer's home that its owner can restore. */
 export const ComputerHomeVersionSchema = z.object({ id: Id, savedAt: IsoDate });
 export type ComputerHomeVersion = z.infer<typeof ComputerHomeVersionSchema>;
 
+export const AWAKE_HOURS = [0, 1, 4, 8, 24] as const;
+export type AwakeHours = (typeof AWAKE_HOURS)[number];
+
+export const BackupGroupSchema = z.object({
+  kind: z.enum(["archives", "git", "browser", "other"]),
+  files: z.number().int().positive(),
+  bytes: z.number().int().nonnegative(),
+});
+export type BackupGroup = z.infer<typeof BackupGroupSchema>;
+
+export const ComputerBackupSchema = z.object({
+  verifiedAt: IsoDate,
+  files: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative(),
+  largestFileBytes: z.number().int().nonnegative(),
+});
+
+export const ComputerHomeInventorySchema = ComputerBackupSchema.extend({ revision: Id });
+export type ComputerBackup = z.infer<typeof ComputerBackupSchema>;
+
 export const ComputerStatusSchema = z.object({
+  /** Omitted when a timed hold isn't available. Null means automatic sleep. */
+  awakeUntil: IsoDate.nullable().optional(),
+  /** Where a credit-charged computer stops unless more credit is held; set while it runs. */
+  endsAt: IsoDate.optional(),
+  /** How long the credits allow a stopped computer; only when that is under an hour. */
+  availableSeconds: z.number().int().nonnegative().optional(),
   botId: Id,
+  computerId: Id.optional(),
   mode: ComputerModeSchema,
   kind: SandboxKind,
-  state: z.enum(["stopped", "booting", "running", "suspended", "error"]),
+  state: ComputerStateSchema.extract(["stopped", "booting", "running", "suspended", "error"]),
   controlHolder: z.enum(["bot", "user", "none"]),
   controlBotId: Id.nullable(),
   takeoverRequested: z.boolean(),
@@ -56,18 +109,52 @@ export const ComputerStatusSchema = z.object({
   runsOnUserMachine: z.boolean().optional(),
   /** Set only while the user should see that the disk is nearly full. */
   diskFullPercent: z.number().int().min(0).max(100).optional(),
+  backup: ComputerBackupSchema.optional(),
+  backupLimit: z
+    .object({
+      unit: z.enum(["bytes", "files"]),
+      maximum: z.number().int().nonnegative().optional(),
+      selected: z.number().int().nonnegative().optional(),
+      groups: z.array(BackupGroupSchema).max(4).optional(),
+      lastSavedAt: IsoDate.optional(),
+    })
+    .optional(),
   /** True when other people share the Space, and with it this computer and its browser sign-ins. */
   shared: z.boolean().optional(),
   /** True when another person in the Space has control, so this viewer only watches. */
   controlledByOther: z.boolean().optional(),
+  /** This computer has work or a screen lease which would prevent repair. */
+  repairBlocked: z.boolean().optional(),
+  /** Set only when force restart is not offered for this computer; absent when it is. */
+  forceRestartUnavailable: z.boolean().optional(),
+  /** Whether the viewer may erase it. */
+  canErase: z.boolean().optional(),
+  /** Whether the viewer may take control of its screen, open its terminal or reset it. */
+  canControl: z.boolean().optional(),
   /** The viewer's own control lease, set only for the person holding it; closing hands it back. */
   controlLeaseId: Id.optional(),
 });
 export type ComputerStatus = z.infer<typeof ComputerStatusSchema>;
+export function computerRepairAction(
+  status: Pick<ComputerStatus, "canUpdate">,
+): "recover" | "reset" {
+  return status.canUpdate ? "recover" : "reset";
+}
+
+/** Older servers send only the viewer and bot activity fields. */
+export function computerRepairBlocked(
+  status: Pick<ComputerStatus, "repairBlocked" | "busyBotName" | "controlledByOther">,
+): boolean {
+  return Boolean(status.repairBlocked || status.busyBotName || status.controlledByOther);
+}
+
+export const COMPUTER_CONTROL_ALREADY_HELD = "COMPUTER_CONTROL_ALREADY_HELD";
 
 /** A computer screen to load, and how its URL signs the viewer in. */
 export const ComputerScreenSchema = z.object({
   url: z.string().nullable(),
+  /** A top-level web viewer for a read-only screen that requires its own origin. */
+  externalUrl: z.string().optional(),
   /**
    * Set when the URL signs in with a code that works once and ends the session an earlier code
    * opened, so loading it a second time, or loading a newer one beside it, loses the screen.
@@ -105,6 +192,21 @@ export const ComputerProviderUpdateSchema = z.object({
   values: z.record(z.string().max(64), z.string().trim().max(4096)).default({}),
 });
 export type ComputerProviderUpdate = z.infer<typeof ComputerProviderUpdateSchema>;
+
+/** Messages authored by the server before it accepts a computer connection. */
+export const computerProviderProblems = {
+  unknownProvider: "Unknown computer provider",
+  verificationFailed: "Could not verify computer settings",
+  accountSettingsUnavailable: "This deployment cannot use account computer settings",
+} as const;
+
+const safeComputerProviderProblems = new Set<string>(Object.values(computerProviderProblems));
+
+export function safeComputerProviderProblem(message: string): string {
+  return safeComputerProviderProblems.has(message)
+    ? message
+    : "Could not save the computer provider.";
+}
 /** The web page a computer provider sends a sign-in back to: its registered redirect URI. */
 export const COMPUTER_SIGN_IN_CALLBACK_PATH = "/computers/sign-in/callback";
 export const ComputerSignInCompleteSchema = z.object({
@@ -139,28 +241,6 @@ export function applySavedComputerSize(
   const shown = size === null || setting.available.includes(size) ? size : setting.size;
   return { ...setting, savedSize: size, size: shown };
 }
-
-/**
- * The Space's cloud computers whose size can be chosen. `available` is what the plan allows;
- * the larger sizes still show so an owner can see where an upgrade leads.
- */
-export const CloudComputersSchema = z.object({
-  computers: z.array(
-    z.object({
-      id: Id,
-      scope: ComputerModeSchema,
-      botName: z.string().nullable(),
-      /** The size it starts at: the saved size, or the largest the plan allows below it. */
-      size: ComputerSizeSchema,
-      /** The size its owner chose, which `size` returns to if the plan grows again. */
-      savedSize: ComputerSizeSchema,
-    }),
-  ),
-  available: z.array(ComputerSizeSchema),
-  /** Size changes what the organization's hours buy, so only who manages billing makes them. */
-  canManage: z.boolean(),
-});
-export type CloudComputers = z.infer<typeof CloudComputersSchema>;
 
 /**
  * What picking `size` for a cloud computer does: an upgrade prompt when the plan excludes it,

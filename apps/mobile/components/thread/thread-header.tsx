@@ -1,28 +1,29 @@
 import { useLingui } from "@lingui/react/macro";
-import { useNavigation, useRoute, useRouter } from "expo-router";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useRoute, useRouter } from "expo-router";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "react-native";
 import type { MobileBot } from "../../lib/api/mobile-types";
 import { errorText } from "../../lib/api/user-error";
-import { mobileTokens } from "../../lib/appearance/appearance";
 import { useReferral } from "../../lib/billing/referral";
 import { restoreArchivedBot } from "../../lib/bots/bot-lifecycle";
 import { notifyArchivedChatsChanged } from "../../lib/inbox/archived/archived-chats";
-import { useResolvedAppearance } from "../../lib/native/native";
+import { useMobileTokens } from "../../lib/native/native";
 import { chatTitleRoute } from "../../lib/navigation/chat-settings-route";
+import { useScreenHeader } from "../../lib/navigation/screen-header";
 import { onConversationCleared } from "../../lib/thread/conversation-cleared";
 import { threadEdgeOptions } from "../../lib/thread/scroll/thread-edges";
-import { trailingHeaderOptions } from "../native/sheet-header";
+import { useBotProfileActions } from "../bots/bot-profile-menu";
 import type { ChatTitle } from "./header/chat-header-title";
 import { publishChatTitle } from "./header/chat-header-title";
-import { openInvite, threadHeaderRight } from "./header/thread-header-right";
+import { chatMenuLead, threadHeaderRight } from "./header/thread-header-right";
 
 /**
- * The chat's navigation header: its title (which opens the bot's profile), the invite gift (or
- * group settings), the bot chat's threads, the split-view inbox toggle, and Restore for an
- * archived bot. A topic sets its own header, so this leaves it alone.
+ * The chat's navigation header: its title (which opens the bot's profile), group settings
+ * or the bot's "…" menu, the split-view inbox toggle, and Restore for an archived
+ * bot.
  */
 export function useThreadHeader({
+  threadId,
   botId,
   groupId,
   inGroup,
@@ -32,12 +33,16 @@ export function useThreadHeader({
   titleName,
   groupMembers,
   currentBotStatus,
+  canManageAccess,
   composingBots,
   onCleared,
-  topic = false,
-  onThreads,
+  pinnedPages,
+  onShowPins,
+  onShowCart,
+  cartCount,
 }: {
   botId?: string;
+  threadId?: string;
   groupId?: string;
   inGroup: boolean;
   readOnly: boolean;
@@ -47,24 +52,52 @@ export function useThreadHeader({
   titleName?: string;
   groupMembers?: ChatTitle["members"];
   currentBotStatus?: MobileBot["status"];
+  canManageAccess?: boolean;
   /** Bots writing reply text right now, comma-separated. */
   composingBots: string;
   /** Runs once the server has cleared the conversation, from the bot's profile. */
   onCleared: () => void;
-  /** The screen shows a topic, whose header is its own. */
-  topic?: boolean;
-  /** Opens the bot chat's threads; absent until it has one. */
-  onThreads?: () => void;
+  pinnedPages?: readonly { id: string; title: string }[];
+  onShowPins?: () => void;
+  onShowCart?: () => void;
+  cartCount?: number;
 }) {
-  const colorScheme = useResolvedAppearance();
-  const tokens = mobileTokens();
+  const { foreground } = useMobileTokens();
   const { t } = useLingui();
-  const navigation = useNavigation();
+  useScreenHeader({ title: displayName || t`Thread` });
   // This screen's own route: its header title reads what this screen publishes, by key.
   const route = useRoute();
   const router = useRouter();
   const [restoring, setRestoring] = useState(false);
   const canInvite = Boolean(useReferral());
+  // The actions are fresh each render. The header rebuilds only when a label changes (Export
+  // chat while exporting), not on every transcript update; a press runs the latest action.
+  // Duplicate stays on the profile: it closes every screen first, which in split view would
+  // take the chat list with it.
+  const latestActions = useBotProfileActions(botId ?? "", titleName || displayName || "", {
+    canManageAccess: canManageAccess ?? true,
+  }).filter((action) => action.id !== "duplicate");
+  const profileActionsRef = useRef(latestActions);
+  profileActionsRef.current = latestActions;
+  const actionLabels = latestActions.map((action) => action.text).join("\n");
+  const profileActions = useMemo(
+    () =>
+      actionLabels.split("\n").map((_, index) => {
+        const action = profileActionsRef.current[index]!;
+        return {
+          ...action,
+          onPress: () => profileActionsRef.current[index]?.onPress(),
+        };
+      }),
+    [actionLabels],
+  );
+
+  const showPins = useRef(onShowPins);
+  showPins.current = onShowPins;
+  const hasPins = Boolean(onShowPins);
+  const showCart = useRef(onShowCart);
+  showCart.current = onShowCart;
+  const hasCart = Boolean(onShowCart);
 
   const cleared = useRef(onCleared);
   cleared.current = onCleared;
@@ -80,19 +113,16 @@ export function useThreadHeader({
   const titleComposing = Boolean(botId) && composingBots.split(",").includes(botId ?? "");
   useLayoutEffect(
     () =>
-      topic
-        ? undefined
-        : publishChatTitle(route.key, {
-            bot: titleBot,
-            status: currentBotStatus,
-            composing: titleComposing,
-            name: titleName,
-            members: groupMembers,
-            // The title opens the bot's profile in a one-to-one chat, the group's settings in a group.
-            opens: chatTitleRoute({ groupId, botId, name: titleName, readOnly }),
-          }),
+      publishChatTitle(route.key, {
+        bot: titleBot,
+        status: currentBotStatus,
+        composing: titleComposing,
+        name: titleName,
+        members: groupMembers,
+        // The title opens the bot's profile in a one-to-one chat, the group's settings in a group.
+        opens: chatTitleRoute({ groupId, botId, name: titleName, readOnly }),
+      }),
     [
-      topic,
       route.key,
       botId,
       groupId,
@@ -105,47 +135,7 @@ export function useThreadHeader({
     ],
   );
 
-  // Read through a ref, so a new callback each render does not set the header again.
-  const openThreads = useRef(onThreads);
-  openThreads.current = onThreads;
-  const hasThreads = Boolean(onThreads);
-  useLayoutEffect(() => {
-    if (topic) return;
-    navigation.setOptions({
-      title: displayName || t`Thread`,
-      headerTitleAlign: "center",
-      ...threadEdgeOptions(),
-      ...threadHeaderRight({
-        inGroup,
-        readOnly,
-        color: tokens.foreground,
-        onGroupSettings: () =>
-          router.push({ pathname: "/group-settings", params: { groupId: groupId ?? "" } }),
-        onInvite: canInvite && botId ? () => openInvite(router) : undefined,
-        onThreads: hasThreads ? () => openThreads.current?.() : undefined,
-      }),
-      ...(readOnly
-        ? trailingHeaderOptions(t`Restore`, () => void restoreConversation(), restoring)
-        : {}),
-    });
-  }, [
-    topic,
-    hasThreads,
-    readOnly,
-    restoring,
-    botId,
-    canInvite,
-    displayName,
-    groupId,
-    inGroup,
-    navigation,
-    router,
-    t,
-    tokens,
-    colorScheme,
-  ]);
-
-  async function restoreConversation() {
+  const restoreConversation = useCallback(async () => {
     if (!botId || restoring) return;
     setRestoring(true);
     try {
@@ -157,5 +147,62 @@ export function useThreadHeader({
     } finally {
       setRestoring(false);
     }
-  }
+  }, [botId, restoring, router, t]);
+
+  return useMemo(
+    () => ({
+      headerTitleAlign: "center" as const,
+      ...threadEdgeOptions(),
+      ...threadHeaderRight({
+        pinnedPages: pinnedPages?.map((page) => ({
+          id: `page-${page.id}`,
+          text: page.title,
+          icon: "pin",
+          onPress: () => router.push({ pathname: "/page", params: { pageId: page.id } }),
+        })),
+        inGroup,
+        readOnly,
+        color: foreground,
+        onGroupSettings: () =>
+          router.push({ pathname: "/group-settings", params: { groupId: groupId ?? "" } }),
+        onShowPins: hasPins ? () => showPins.current?.() : undefined,
+        cart: hasCart ? { count: cartCount ?? 0, onPress: () => showCart.current?.() } : undefined,
+        menu:
+          botId && !inGroup && !readOnly
+            ? [
+                ...chatMenuLead(router, {
+                  canInvite,
+                  threadId,
+                  botId,
+                  name: titleName ?? "",
+                  onShowPins: hasPins ? () => showPins.current?.() : undefined,
+                }),
+                ...profileActions,
+              ]
+            : undefined,
+        restore:
+          readOnly && (canManageAccess ?? true)
+            ? { onPress: () => void restoreConversation(), pending: restoring }
+            : undefined,
+      }),
+    }),
+    [
+      inGroup,
+      readOnly,
+      foreground,
+      router,
+      groupId,
+      canInvite,
+      botId,
+      threadId,
+      pinnedPages,
+      hasPins,
+      hasCart,
+      cartCount,
+      restoreConversation,
+      restoring,
+      titleName,
+      profileActions,
+    ],
+  );
 }

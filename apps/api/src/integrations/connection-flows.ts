@@ -25,22 +25,27 @@ import {
   readHostedSignIn,
   settleRevokedHostedSignIn,
 } from "@rakazo/adapters";
-import type { Actor, AppConnectClient, AppConnectOrigin } from "@rakazo/contracts";
-import { AppConnectOriginSchema, appConnectCallbackUrl } from "@rakazo/contracts";
-import { ClientError, connectionLabelFrom, matchFeaturedConnectorId } from "@rakazo/core";
+import type { Actor } from "@rakazo/contracts";
+import { spaceToolKey } from "@rakazo/contracts";
+import {
+  ClientError,
+  connectionLabelFrom,
+  isAbortError,
+  isTimeoutError,
+  matchFeaturedConnectorId,
+} from "@rakazo/core";
 import { normalizedHttpUrl } from "@rakazo/core/egress";
 import type { Prisma } from "@rakazo/db";
 import {
+  allowConnectedTool,
+  assertToolAllowed,
   IsolationError,
   lockOrganizationSpaces,
   ProviderTransactionBusyError,
-  readJsonColumn,
   recordSecurityEvent,
   runAsSystem,
 } from "@rakazo/db";
-import { bestEffort, getLogger } from "@rakazo/logging";
-import * as z from "zod";
-import { markAppConnected } from "../account/onboarding.js";
+import { getLogger } from "@rakazo/logging";
 import { connectionCreatedEvent } from "../auth/security-audit.js";
 import type { RouterDeps } from "../router.js";
 import {
@@ -49,12 +54,15 @@ import {
   requireConnectionOrganization,
   throwConnectionNameConflict,
 } from "./connection-ownership.js";
-import { recordToolConnected } from "./tool-connect-analytics.js";
+import {
+  recordToolConnected,
+  recordToolConnectStarted,
+  recordToolDisconnected,
+} from "./tool-connect-analytics.js";
 
 function isAmbiguousRemoteRevokeFailure(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
-  const name = "name" in error && typeof error.name === "string" ? error.name : "";
-  if (name === "TimeoutError" || name === "AbortError") return true;
+  if (isTimeoutError(error) || isAbortError(error)) return true;
   const message = error instanceof Error ? error.message : String(error);
   return /timeout|timed out|aborted|network|ECONNRESET|ECONNREFUSED|fetch failed/i.test(message);
 }
@@ -214,16 +222,12 @@ type ReconnectingConnection = {
 export async function beginConnection(
   deps: RouterDeps,
   context: { actor: Actor; signal?: AbortSignal },
-  request: {
-    connectorId?: string;
-    provider: string;
-    displayName: string;
-    origin?: AppConnectOrigin;
-    client?: AppConnectClient;
-  },
+  request: { connectorId?: string; provider: string; displayName: string },
   organizationId?: string,
   reconnecting?: ReconnectingConnection,
 ) {
+  // Every connect and reconnect, a member's own or an organization's, starts here.
+  await assertToolAllowed(deps.prisma, context.actor, [spaceToolKey("app", request.provider)]);
   const owner = connectionFlowOwner(context.actor, organizationId);
   const owned = connectionOwnerWhere(owner);
   const input = {
@@ -235,14 +239,14 @@ export async function beginConnection(
     : deps.connectors.managed(input.connectorId);
   if (!connector)
     throw new ClientError("BAD_REQUEST", `Connector ${input.connectorId} is not configured`);
+  recordToolConnectStarted(
+    deps.analytics,
+    context.actor.userId,
+    input.provider,
+    Boolean(reconnecting),
+  );
   // The row belongs to this attempt until a revoke takes it or a later begin reuses it.
   const attempt = randomUUID();
-  // The card stays on the row through both writes, so whichever call connects it updates the card.
-  // Only a personal connection marks a chat card; organization cards are marked by their client.
-  const pendingMetadata = {
-    attempt,
-    ...(input.origin && !organizationId ? { origin: input.origin } : {}),
-  };
   const startedAt = Date.now();
   let connectionId: string | undefined;
   function logSetup(
@@ -347,7 +351,7 @@ export async function beginConnection(
               displayName,
               status: "pending",
               providerRef: null,
-              metadata: pendingMetadata,
+              metadata: { attempt },
             },
           });
         }
@@ -358,7 +362,7 @@ export async function beginConnection(
             provider: input.provider,
             displayName,
             status: "pending",
-            metadata: pendingMetadata,
+            metadata: { attempt },
           },
         });
       },
@@ -374,7 +378,7 @@ export async function beginConnection(
     id: row.id,
     ...owned,
     status: "pending",
-    metadata: { equals: pendingMetadata },
+    metadata: { equals: { attempt } },
   };
   /**
    * Marks the row failed while it holds nothing. A row whose save landed, even one that reported
@@ -397,7 +401,7 @@ export async function beginConnection(
     auth = await connector.begin(
       {
         provider: input.provider,
-        redirectUrl: appConnectCallbackUrl(deps.env.webOrigin, row.id, input.client),
+        redirectUrl: `${deps.env.webOrigin}/integrations/callback`,
       },
       connectionContext(owner, "connections.begin", context.signal),
     );
@@ -506,13 +510,14 @@ export async function beginConnection(
             status: pending ? "pending" : "connected",
             providerRef: auth.state || null,
             metadata: {
-              ...pendingMetadata,
               state: auth.state,
+              attempt,
               ...(priorAccountIds && { priorAccountIds, expiresAt: auth.expiresAt }),
             },
           },
         });
         if (updated.count > 0) {
+          await allowConnectedTool(tx, context.actor, [spaceToolKey("app", input.provider)]);
           if (replaced)
             await deps.jobs.enqueueIn(tx, connectionCleanupJob(replaced, cleanupBackupAt()));
           return true;
@@ -543,48 +548,9 @@ export async function beginConnection(
   if (!pending) {
     await recordSecurityEvent(connectionCreatedEvent("connections.begin", row.id, context.actor));
     recordToolConnected(deps.analytics, context.actor.userId, row);
-    await updateOriginCard(deps, context.actor, {
-      ...input,
-      id: row.id,
-      metadata: pendingMetadata,
-    });
   }
   await publishConnectionChange(deps, context.actor, organizationId);
   return { connectionId: row.id, authorizationUrl: auth.authorizationUrl };
-}
-
-const ConnectionMetadataSchema = z.object({ origin: AppConnectOriginSchema.optional() });
-
-/**
- * Marks the chat card a connection started from as connected, which also lets the bot carry on.
- * Runs on the call that connects the row, so the card follows however the sign-in came back.
- */
-export async function updateOriginCard(
-  deps: RouterDeps,
-  actor: Actor,
-  row: { id: string; connectorId: string; provider: string; metadata: unknown },
-) {
-  const { origin } = readJsonColumn(
-    ConnectionMetadataSchema,
-    row.metadata,
-    { table: "connections", column: "metadata", id: row.id },
-    { fallback: {} },
-  );
-  if (!origin) return;
-  await bestEffort(
-    "connections: update the card the app was connected from",
-    markAppConnected(
-      deps,
-      actor,
-      origin.botId,
-      row.provider,
-      row.connectorId,
-      origin.threadId,
-      origin.messageId,
-      undefined,
-      true,
-    ),
-  );
 }
 
 /** A removal's provider call ends this long into its transaction, leaving time to commit. */
@@ -615,7 +581,7 @@ export async function revokeConnection(
     snapshot
       ? providerScopeKey(owner, snapshot.connectorId, snapshot.provider)
       : `connection:${input.connectionId}`,
-    async (tx): Promise<{ uncertain?: unknown }> => {
+    async (tx): Promise<{ uncertain?: unknown; disconnectedProvider?: string }> => {
       const startedAt = Date.now();
       if (snapshot && organizationId)
         await lockProviderConnectionScope(tx, owner, snapshot.connectorId, snapshot.provider);
@@ -626,6 +592,7 @@ export async function revokeConnection(
         },
       });
       if (!row) return {};
+      const disconnectedProvider = row.status === "connected" ? row.provider : undefined;
       if (organizationId) await requireConnectionOrganization(tx, context.actor, organizationId);
 
       // Advisory lock covers inserts as well as existing rows. SELECT FOR UPDATE
@@ -699,14 +666,16 @@ export async function revokeConnection(
       const connectionRef = row.providerRef || row.provider;
       const accountSpecific = Boolean(row.providerRef && row.providerRef !== row.provider);
       // Revoking a legacy slug removes all remote accounts for the app.
-      if (!accountSpecific && remaining > 0) return {};
+      if (!accountSpecific && remaining > 0) return { disconnectedProvider };
       const scope = {
         ...owner,
         connectorId: row.connectorId,
         provider: row.provider,
       };
       // Another active row saved the same account: it keeps it, and this row only lets go.
-      if (accountSpecific && (await authorizationInUse(tx, scope, connectionRef))) return {};
+      if (accountSpecific && (await authorizationInUse(tx, scope, connectionRef))) {
+        return { disconnectedProvider };
+      }
 
       // The provider call runs before commit, still holding the begin/revoke lock: a slug-only
       // delete is provider-wide and must not wipe an authorization created meanwhile, and no
@@ -749,13 +718,16 @@ export async function revokeConnection(
           connectionId: input.connectionId,
           connectorId: row.connectorId,
         });
-        return { uncertain: error };
+        return { uncertain: error, disconnectedProvider };
       }
-      return {};
+      return { disconnectedProvider };
     },
   );
 
   if (snapshot) await publishConnectionChange(deps, context.actor, organizationId);
+  if (outcome.disconnectedProvider) {
+    recordToolDisconnected(deps.analytics, context.actor.userId, outcome.disconnectedProvider);
+  }
   if ("uncertain" in outcome) throw outcome.uncertain;
   return { ok: true as const };
 }

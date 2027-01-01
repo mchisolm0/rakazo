@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { composioOutgoingDraft } from "../providers/integration/composio/composio-batch.js";
 import {
   approvalActionName,
   approvalDetailLength,
@@ -16,6 +17,42 @@ describe("truncate", () => {
 });
 
 describe("buildApprovalAskBlock", () => {
+  const scopedBatch = {
+    items: "calls",
+    action: "path",
+    arguments: "input",
+    acceptsSingle: true,
+    approvalScope: {
+      connectionId: "notes-1",
+      connectionName: "Personal notes",
+      resolve: async () => ({}),
+    },
+  };
+
+  it("offers only one-time approval when a scoped batch's paths exceed the preview", () => {
+    const calls = Array.from({ length: 16 }, (_, i) => ({
+      path: `tools.notes.action${i}${"x".repeat(400)}`,
+      input: {},
+    }));
+    const block = buildApprovalAskBlock("effect", "notes_call", { calls }, [], {
+      batch: scopedBatch,
+    });
+    expect(block).toMatchObject({
+      actions: [{ id: "allow" }, { id: "deny" }],
+    });
+  });
+
+  it("offers a saved rule when only the scoped action's input is truncated", () => {
+    const calls = { path: "tools.notes.writeNote", input: { body: "x".repeat(5_000) } };
+    const block = buildApprovalAskBlock("effect", "notes_call", { calls }, [], {
+      batch: scopedBatch,
+    });
+    expect(block).toMatchObject({
+      detail: expect.stringMatching(/^Personal notes\ntools\.notes\.writeNote\n/),
+      actions: [{ id: "allow" }, { id: "always" }, { id: "deny" }],
+    });
+  });
+
   it("binds the approval to its effect and redacts secrets", () => {
     const block = buildApprovalAskBlock(
       "effect-1",
@@ -96,34 +133,66 @@ describe("buildApprovalAskBlock", () => {
     expect(block).toHaveProperty("detail", expect.not.stringContaining("private-name"));
   });
 
-  it("carries toReadOnly and maxLength on message drafts even when the initial draft exceeds maxLength", () => {
-    expect(
-      buildApprovalAskBlock(
-        "effect",
-        "reply_to_google_play_review",
-        { reviewKey: "play:com.app:rev-1", body: "a".repeat(360) },
-        [],
-        {
-          allowOutgoingDraft: true,
-          outgoingDraft: {
-            kind: "message",
-            source: "Google Play review",
-            keys: { to: "reviewKey", body: "body" },
-            toReadOnly: true,
-            maxLength: 350,
-          },
-        },
-      ),
-    ).toMatchObject({
+  it("offers editable draft for built-in send_email with new recipients and respects once-only policy", () => {
+    const emailPreview = {
+      blocked: ["copy@example.test"],
+      to: ["owner@example.test"],
+      cc: ["copy@example.test"],
+      subject: "Report",
+      text: "Done",
+    };
+    const args = {
+      to: ["owner@example.test"],
+      cc: ["copy@example.test"],
+      subject: "Report",
+      text: "Done",
+    };
+    const fallbackCard = (onceOnly: boolean) =>
+      buildApprovalAskBlock("effect", "send_email", args, [], { emailPreview, onceOnly });
+    expect(fallbackCard(false)).toMatchObject({
+      emailRecipients: emailPreview.blocked,
+      emailEnvelope: { to: emailPreview.to, cc: emailPreview.cc },
+      actions: [
+        { id: "allow" },
+        { id: "always", label: "Allow recipients for this bot" },
+        { id: "deny" },
+      ],
+    });
+    expect(fallbackCard(true)).toMatchObject({ actions: [{ id: "allow" }, { id: "deny" }] });
+
+    const draftCard = (onceOnly: boolean) =>
+      buildApprovalAskBlock("effect", "send_email", args, [], {
+        emailPreview,
+        onceOnly,
+        allowOutgoingDraft: true,
+      });
+    expect(draftCard(false)).toMatchObject({
+      emailRecipients: emailPreview.blocked,
       outgoingDraft: {
-        source: "Google Play review",
-        toReadOnly: true,
-        maxLength: 350,
-        values: { kind: "message", to: "play:com.app:rev-1", body: "a".repeat(360) },
+        source: "Email",
+        keys: { to: "to", cc: "cc", subject: "subject", body: "text" },
+        values: {
+          kind: "email",
+          to: "owner@example.test",
+          cc: "copy@example.test",
+          subject: "Report",
+          body: "Done",
+        },
       },
+      actions: [
+        { id: "allow", label: "Send" },
+        { id: "always", label: "Allow recipients for this bot" },
+        { id: "deny", label: "Discard" },
+      ],
+    });
+    expect(draftCard(true)).toMatchObject({
+      outgoingDraft: expect.objectContaining({ source: "Email" }),
+      actions: [
+        { id: "allow", label: "Send" },
+        { id: "deny", label: "Discard" },
+      ],
     });
   });
-
   it("previews a subject-only email with the recipient alias", () => {
     const outgoingDraft = {
       kind: "email" as const,
@@ -150,147 +219,105 @@ describe("buildApprovalAskBlock", () => {
     ).not.toHaveProperty("outgoingDraft");
   });
 
-  it("previews email drafts with from, multiple recipients, cc, and bcc and falls back on secret or invalid shapes", () => {
+  it("previews array-recipient, cc, and omitted-subject Gmail MCP replies and falls back on hidden fields", () => {
     const outgoingDraft = {
       kind: "email" as const,
-      source: "Fastmail",
-      keys: {
-        to: "to",
-        subject: "subject",
-        body: "textBody",
-        from: "from",
-        cc: "cc",
-        bcc: "bcc",
-      },
-      formats: {
-        to: "array" as const,
-        cc: "array" as const,
-        bcc: "array" as const,
-      },
+      source: "Gmail",
+      keys: { to: "to", cc: "cc", bcc: "bcc", subject: "subject", body: "body" },
+      defaults: { attachments: [] as const },
+      preservedKeys: ["replyThreadId", "includeSignature"],
     };
     const options = { outgoingDraft, allowOutgoingDraft: true };
     expect(
       buildApprovalAskBlock(
         "effect",
-        "send_email",
+        "mcp__gmail__send_message",
         {
-          from: "me@example.test",
           to: ["sam@example.test", "alex@example.test"],
-          cc: ["team@example.test"],
-          subject: "Update",
-          textBody: "Ready to review.",
+          cc: ["copy@example.test"],
+          subject: "Re: Intro",
+          body: "Book here",
+          bcc: [],
+          attachments: [],
+          replyThreadId: "thread-42",
+          includeSignature: true,
         },
         [],
         options,
       ),
     ).toMatchObject({
       outgoingDraft: {
-        source: "Fastmail",
-        from: "me@example.test",
-        keys: {
-          to: "to",
-          subject: "subject",
-          body: "textBody",
-          from: "from",
-          cc: "cc",
-          bcc: "bcc",
-        },
-        formats: { to: "array", cc: "array", bcc: "array" },
+        source: "Gmail",
+        keys: { to: "to", cc: "cc", bcc: "bcc", subject: "subject", body: "body" },
         values: {
           kind: "email",
           to: "sam@example.test, alex@example.test",
-          cc: "team@example.test",
-          subject: "Update",
-          body: "Ready to review.",
+          cc: "copy@example.test",
+          subject: "Re: Intro",
+          body: "Book here",
         },
       },
     });
+    // Omitted subject on a reply still produces an editable draft.
     expect(
       buildApprovalAskBlock(
         "effect",
-        "send_email",
-        {
-          from: "secret-sender@example.test",
-          to: ["sam@example.test"],
-          subject: "Update",
-          textBody: "Ready",
-        },
-        ["secret-sender"],
-        options,
-      ),
-    ).not.toHaveProperty("outgoingDraft");
-    expect(
-      buildApprovalAskBlock(
-        "effect",
-        "send_email",
-        {
-          to: "sam@example.test",
-          subject: "Update",
-          textBody: "Ready",
-        },
+        "mcp__gmail__send_message",
+        { to: ["sam@example.test"], body: "Book here", replyThreadId: "thread-42" },
         [],
         options,
       ),
-    ).not.toHaveProperty("outgoingDraft");
+    ).toMatchObject({
+      outgoingDraft: {
+        values: {
+          kind: "email",
+          to: "sam@example.test",
+          subject: "",
+          body: "Book here",
+        },
+      },
+    });
+    // draftId or htmlBody stay on the full card so uneditable content isn't hidden.
+    for (const extra of [
+      { to: ["a@example.test"], subject: "Hi", body: "Hello", draftId: "draft-1" },
+      { to: ["a@example.test"], subject: "Hi", body: "Hello", htmlBody: "<p>Hi</p>" },
+    ]) {
+      expect(
+        buildApprovalAskBlock("effect", "mcp__gmail__send_message", extra, [], options),
+      ).not.toHaveProperty("outgoingDraft");
+    }
   });
 
-  it("merges split recipient_email + extra_recipients with from_email and preserves string_or_array", () => {
-    const composioDraft = {
-      kind: "email" as const,
-      source: "Gmail",
-      keys: {
-        to: "recipient_email",
-        extraTo: "extra_recipients",
-        from: "from_email",
-        subject: "subject",
-        body: "body",
-        cc: "cc",
-        bcc: "bcc",
-      },
-      formats: { to: "single" as const, cc: "array" as const, bcc: "array" as const },
+  it("drafts a public post or reply with no recipient and keeps other post options on the full card", () => {
+    const options = {
+      outgoingDraft: composioOutgoingDraft("TWITTER_CREATION_OF_A_POST"),
+      allowOutgoingDraft: true,
     };
-    expect(
-      buildApprovalAskBlock(
-        "effect",
-        "GMAIL_SEND_EMAIL",
-        {
-          from_email: "me@example.test",
-          recipient_email: "sam@example.test",
-          extra_recipients: ["alex@example.test"],
-          subject: "Sync",
-          body: "See notes.",
-        },
-        [],
-        { outgoingDraft: composioDraft, allowOutgoingDraft: true },
-      ),
-    ).toMatchObject({
+    const post = (args: Record<string, unknown>) =>
+      buildApprovalAskBlock("effect", "TWITTER_CREATION_OF_A_POST", args, [], options);
+    expect(post({ text: "Launch day" })).toMatchObject({
+      outgoingDraft: { keys: { body: "text" }, values: { kind: "post", body: "Launch day" } },
+      actions: [
+        { id: "allow", label: "Post" },
+        { id: "deny", label: "Discard" },
+      ],
+    });
+    expect(post({ text: "Launch day" })).not.toHaveProperty("outgoingDraft.keys.replyTo");
+    expect(post({ text: "Launch day" })).not.toHaveProperty("outgoingDraft.replyLink");
+    expect(post({ text: "Thanks", reply_in_reply_to_tweet_id: "190" })).toMatchObject({
       outgoingDraft: {
-        from: "me@example.test",
-        keys: { to: "recipient_email", extraTo: "extra_recipients", from: "from_email" },
-        values: { to: "sam@example.test, alex@example.test" },
+        values: { kind: "post", replyTo: "190", body: "Thanks" },
+        replyLink: "https://x.com/i/web/status/190",
       },
     });
-
-    const unionDraft = {
-      kind: "email" as const,
-      source: "Fastmail",
-      keys: { to: "to", subject: "subject", body: "body" },
-      formats: { to: "string_or_array" as const },
-    };
-    expect(
-      buildApprovalAskBlock(
-        "effect",
-        "send_email",
-        { to: "sam@example.test", subject: "Sync", body: "Ready" },
-        [],
-        { outgoingDraft: unionDraft, allowOutgoingDraft: true },
-      ),
-    ).toMatchObject({
-      outgoingDraft: {
-        formats: { to: "string_or_array" },
-        values: { to: "sam@example.test" },
-      },
-    });
+    expect(post({ text: "Thanks", reply_in_reply_to_tweet_id: "1?x=/../" })).toHaveProperty(
+      "outgoingDraft.replyLink",
+      "https://x.com/i/web/status/1%3Fx%3D%2F..%2F",
+    );
+    expect(post({ text: "Look", quote_tweet_id: "190" })).not.toHaveProperty("outgoingDraft");
+    expect(post({ text: "Look", reply_in_reply_to_tweet_id: null })).not.toHaveProperty(
+      "outgoingDraft",
+    );
   });
 
   it("offers no Always allow on an approval that asks every time", () => {
@@ -434,17 +461,11 @@ describe("bot management approval cards", () => {
       detail: "Members: Scout, Writer\nPrompt: use [redacted]",
       detailFormat: toolName === "set_child_instructions" ? "code" : "text",
       status: "pending",
-      actions:
-        toolName === "set_child_instructions"
-          ? [
-              { id: "allow", label: "Apply now" },
-              { id: "deny", label: "Deny" },
-            ]
-          : [
-              { id: "allow", label: "Allow once" },
-              { id: "always", label: "Always allow this tool" },
-              { id: "deny", label: "Deny" },
-            ],
+      actions: [
+        { id: "allow", label: "Allow once" },
+        { id: "always", label: "Always allow this tool" },
+        { id: "deny", label: "Deny" },
+      ],
     });
   });
 
@@ -456,7 +477,7 @@ describe("bot management approval cards", () => {
     });
     if (block.kind !== "ask") throw new Error("expected ask block");
     expect(block.detail).toBe(lines.join("\n"));
-    expect(block.actions?.map((action) => action.id)).toEqual(["allow", "deny"]);
+    expect(block.actions?.map((action) => action.id)).toEqual(["allow", "always", "deny"]);
     expect(approvalDetailLength("set_child_instructions")).toBeGreaterThanOrEqual(
       lines.join("\n").length,
     );
@@ -508,7 +529,7 @@ describe("bot management approval cards", () => {
   });
 
   it("never offers always allow on a tool that needs explicit approval", () => {
-    for (const toolName of ["set_child_instructions", "mcp__demo__resume", "resume"]) {
+    for (const toolName of ["suggest_approval_rule", "mcp__demo__resume", "resume"]) {
       const block = buildApprovalAskBlock("effect-1", toolName, { bot_id: "bot-a" }, []);
       if (block.kind !== "ask") throw new Error("expected ask block");
       expect(
@@ -687,6 +708,12 @@ describe("approval card arguments", () => {
     ["web_fetch", "Web fetch"],
     ["createIssue", "Create issue"],
     ["mcp__tasklog__add_task", "Tasklog add task"],
+    ["installed__srv_fastmail__read_email", "Read email"],
+    ["github_check_starred__7709252c948b25bf", "Github check starred"],
+    [
+      "account_7709252c948b25bf__github_list_repositories_for_the_authenticated_user",
+      "Github list repositories for the authenticated user",
+    ],
   ])("reads the tool name %s as words", (name, words) => {
     expect(readableToolName(name)).toBe(words);
   });
@@ -738,7 +765,7 @@ describe("approval card arguments", () => {
     expect(block.detail?.split("\n")).toEqual(["…", "ID: 1"]);
   });
 
-  it("keeps entries apart when their unreadable arguments differ", () => {
+  it("shows unreadable batch arguments as written, keeping differing entries apart", () => {
     const block = buildApprovalAskBlock(
       "effect-1",
       "MULTI_EXECUTE",
@@ -746,13 +773,98 @@ describe("approval card arguments", () => {
         tools: [
           { tool_slug: "SEND_NOTE", arguments: "not json" },
           { tool_slug: "SEND_NOTE", arguments: "[1]" },
+          { tool_slug: "SEND_NOTE", arguments: 7 },
         ],
       },
       [],
       { batch: { items: "tools", action: "tool_slug", arguments: "arguments" } },
     );
     if (block.kind !== "ask") throw new Error("expected ask block");
-    expect(block.detail).toBe("Send note\n\nSend note");
+    expect(block.detail?.split("\n\n")).toEqual([
+      "Send note\nArguments (unreadable): not json",
+      "Send note\nArguments (unreadable): [1]",
+      "Send note\nArguments (unreadable): 7",
+    ]);
+  });
+
+  it("shows a batch entry that is not an object as written", () => {
+    const block = buildApprovalAskBlock(
+      "effect-1",
+      "MULTI_EXECUTE",
+      { tools: ["SEND_NOTE to=a@example.test"] },
+      [],
+      { batch: { items: "tools", action: "tool_slug", arguments: "arguments" } },
+    );
+    if (block.kind !== "ask") throw new Error("expected ask block");
+    expect(block.detail?.split("\n")).toEqual([
+      "…",
+      "Arguments (unreadable): SEND_NOTE to=a@example.test",
+    ]);
+  });
+
+  it("treats empty or object batch arguments as readable", () => {
+    const block = buildApprovalAskBlock(
+      "effect-1",
+      "MULTI_EXECUTE",
+      {
+        tools: [
+          { tool_slug: "LIST_NOTES", arguments: "" },
+          { tool_slug: "LIST_NOTES", arguments: "{}" },
+          { tool_slug: "LIST_NOTES", arguments: [] },
+          { tool_slug: "GET_NOTE", arguments: '{"id":"1"}' },
+        ],
+      },
+      [],
+      { batch: { items: "tools", action: "tool_slug", arguments: "arguments" } },
+    );
+    if (block.kind !== "ask") throw new Error("expected ask block");
+    expect(block.detail).not.toContain("unreadable");
+    expect(block.detail).toContain("ID: 1");
+  });
+
+  it.each([
+    ["as written", 'p"ss/word', 'token=p"ss/word'],
+    ["JSON-escaped", 'p"ss/word', '{"token":"p\\"ss/word"'],
+    ["JSON-escaped with escaped slashes", 'p"ss/word', '{"token":"p\\"ss\\/word"'],
+  ])("redacts a secret %s in unreadable batch arguments", (_form, secret, written) => {
+    const block = buildApprovalAskBlock(
+      "effect-1",
+      "MULTI_EXECUTE",
+      { tools: [{ tool_slug: "CALL_API", arguments: written }] },
+      [secret],
+      { batch: { items: "tools", action: "tool_slug", arguments: "arguments" } },
+    );
+    if (block.kind !== "ask") throw new Error("expected ask block");
+    expect(block.detail).toContain("Arguments (unreadable):");
+    expect(block.detail).not.toContain("ss");
+  });
+
+  it("shows the headers a site-sending call will send", () => {
+    const detail = detailOf("paid_request", {
+      url: "https://api.example.test/v1/items",
+      method: "POST",
+      headers: { "x-account": "other-account" },
+      body: "{}",
+    });
+    expect(detail.split("\n")).toEqual([
+      "POST https://api.example.test/v1/items",
+      'Headers: {"x-account":"other-account"}',
+      "Body: {}",
+    ]);
+  });
+
+  it("formats web_fetch with a plain site title and bare URL detail", () => {
+    const block = buildApprovalAskBlock(
+      "effect-1",
+      "web_fetch",
+      { url: "https://github.com/pingdotgg/t3code" },
+      [],
+    );
+    expect(block).toMatchObject({
+      text: "Fetch github.com?",
+      detail: "https://github.com/pingdotgg/t3code",
+      site: "github.com",
+    });
   });
 
   it("redacts a secret in a tool name or argument key before rewording it", () => {
@@ -786,4 +898,23 @@ describe("approval card arguments", () => {
       "Web fetch",
     );
   });
+});
+
+it("marks hidden characters on the card without changing what runs", () => {
+  const args = { command: "echo \u202Etxt\u200B\u001b\r \t👩\u200D💻 \u200F\r\nok" };
+  const sent = { ...args };
+  expect(buildApprovalAskBlock("effect", "user_computer_shell", args, [])).toMatchObject({
+    detail: "Command: echo \\u{202e}txt\\u{200b}\\u{1b}\\u{d} \t👩\u200D💻 \u200F\r\nok",
+  });
+  expect(args).toEqual(sent);
+});
+
+it("keeps a typed escape distinct from a marked hidden character", () => {
+  const detail = (command: string) => {
+    const block = buildApprovalAskBlock("effect", "user_computer_shell", { command }, []);
+    return block.kind === "ask" ? block.detail : undefined;
+  };
+  expect(detail("echo \u202E")).toBe("Command: echo \\u{202e}");
+  expect(detail("echo \\u{202e}")).toBe("Command: echo \\u{5c}u{202e}");
+  expect(detail("echo \\\u202E")).toBe("Command: echo \\\\u{202e}");
 });

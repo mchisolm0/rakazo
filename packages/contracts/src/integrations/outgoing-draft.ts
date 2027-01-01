@@ -1,56 +1,48 @@
 import { z } from "zod";
 
-export const MAX_EMAIL_DRAFT_RECIPIENTS = 20;
+const SingleEmail = z.email().max(254);
+const MAX_EMAIL_RECIPIENTS = 50;
 
-const EmailAddress = z.email().max(254);
-
-export function parseEmailRecipients(
-  value: string,
-  options?: { allowEmpty?: boolean; max?: number },
-): string[] | undefined {
-  const trimmed = value.trim();
-  if (!trimmed) return options?.allowEmpty ? [] : undefined;
-  const max = options?.max ?? MAX_EMAIL_DRAFT_RECIPIENTS;
-  const parts = trimmed.split(",");
-  if (parts.length > max) return undefined;
-  const addresses: string[] = [];
+export function parseEmailAddressList(value: string): string[] | undefined {
+  const parts = value.split(",").map((part) => part.trim());
+  if (parts.length === 0 || parts.length > MAX_EMAIL_RECIPIENTS) return undefined;
+  const valid: string[] = [];
   for (const part of parts) {
-    const address = part.trim();
-    if (!EmailAddress.safeParse(address).success) return undefined;
-    addresses.push(address);
+    const parsed = SingleEmail.safeParse(part);
+    if (!parsed.success) return undefined;
+    valid.push(parsed.data);
   }
-  return addresses;
+  return valid;
 }
 
-export function formatEmailRecipients(addresses: readonly string[]): string {
-  return addresses.join(", ");
+export function parseOptionalEmailAddressList(value: string | undefined): string[] | undefined {
+  if (value === undefined || value.trim() === "") return [];
+  return parseEmailAddressList(value);
 }
-
-export const OutgoingDraftRecipientFormat = z.enum(["single", "comma", "array", "string_or_array"]);
-export type OutgoingDraftRecipientFormat = z.infer<typeof OutgoingDraftRecipientFormat>;
-
-const EmailRecipientList = z
-  .string()
-  .max(256 * MAX_EMAIL_DRAFT_RECIPIENTS)
-  .refine((value) => parseEmailRecipients(value) !== undefined);
-
-const OptionalEmailRecipientList = z
-  .string()
-  .max(256 * MAX_EMAIL_DRAFT_RECIPIENTS)
-  .refine((value) => parseEmailRecipients(value, { allowEmpty: true }) !== undefined);
 
 export const OutgoingDraftValues = z.discriminatedUnion("kind", [
   z
     .strictObject({
       kind: z.literal("email"),
-      to: EmailRecipientList,
+      to: z
+        .string()
+        .max(4_000)
+        .refine((value) => parseEmailAddressList(value) !== undefined),
+      cc: z
+        .string()
+        .max(4_000)
+        .refine((value) => parseOptionalEmailAddressList(value) !== undefined)
+        .optional(),
+      bcc: z
+        .string()
+        .max(4_000)
+        .refine((value) => parseOptionalEmailAddressList(value) !== undefined)
+        .optional(),
       subject: z
         .string()
         .max(998)
         .regex(/^[^\r\n]*$/),
       body: z.string().max(16_000),
-      cc: OptionalEmailRecipientList.optional(),
-      bcc: OptionalEmailRecipientList.optional(),
     })
     .refine(({ subject, body }) => subject.trim().length > 0 || body.trim().length > 0),
   z.strictObject({
@@ -62,41 +54,52 @@ export const OutgoingDraftValues = z.discriminatedUnion("kind", [
       .max(16_000)
       .refine((body) => body.trim().length > 0),
   }),
+  z.strictObject({
+    kind: z.literal("post"),
+    // A public post has no recipient. A reply keeps the post it answers, which the card never edits.
+    replyTo: z.string().min(1).max(254).regex(/^\S+$/).optional(),
+    body: z
+      .string()
+      .max(16_000)
+      .refine((body) => body.trim().length > 0),
+  }),
 ]);
 export type OutgoingDraftValues = z.infer<typeof OutgoingDraftValues>;
 
 const argumentKey = z
   .string()
-  .regex(/^[a-zA-Z][a-zA-Z0-9_-]*$/)
+  .regex(/^[a-zA-Z][a-zA-Z0-9_]*$/)
   .max(64);
 
 export const OutgoingDraft = z.object({
   source: z.string().min(1).max(80),
-  revision: z.number().int().nonnegative().optional(),
-  from: z
-    .string()
-    .min(1)
-    .max(254)
-    .regex(/^[^\r\n]*$/)
-    .optional(),
-  toReadOnly: z.boolean().optional(),
-  maxLength: z.number().int().min(1).max(16_000).optional(),
   values: OutgoingDraftValues,
   keys: z.object({
-    to: argumentKey,
-    extraTo: argumentKey.optional(),
-    body: argumentKey,
-    subject: argumentKey.optional(),
-    from: argumentKey.optional(),
+    to: argumentKey.optional(),
     cc: argumentKey.optional(),
     bcc: argumentKey.optional(),
+    body: argumentKey,
+    subject: argumentKey.optional(),
+    replyTo: argumentKey.optional(),
   }),
-  formats: z
+  /** Set when `keys.to` names what is answered (a review, a request), which the card never edits. */
+  lockedRecipient: z.literal(true).optional(),
+  /** The longest message body the tool accepts. */
+  maxBodyLength: z.number().int().min(1).max(16_000).optional(),
+  /** True when the underlying tool only accepts a single address in `keys.to`. */
+  singleRecipient: z.literal(true).optional(),
+  /** Extra sender limits enforced by clients and the server before approving. */
+  limits: z
     .object({
-      to: OutgoingDraftRecipientFormat.optional(),
-      cc: OutgoingDraftRecipientFormat.optional(),
-      bcc: OutgoingDraftRecipientFormat.optional(),
+      requireBody: z.literal(true).optional(),
+      maxSubjectLength: z.number().int().positive().max(998).optional(),
+      maxRecipients: z.number().int().positive().max(MAX_EMAIL_RECIPIENTS).optional(),
     })
+    .optional(),
+  // The post a reply answers, so the person can read it before approving a public reply.
+  replyLink: z
+    .url({ protocol: /^https$/ })
+    .max(2048)
     .optional(),
   batch: z
     .object({
@@ -109,72 +112,44 @@ export const OutgoingDraft = z.object({
 });
 export type OutgoingDraft = z.infer<typeof OutgoingDraft>;
 
-export function validateOutgoingDraftEdit(
-  draft: OutgoingDraft,
+export function isValidOutgoingDraftValues(
+  draft: Pick<OutgoingDraft, "keys" | "singleRecipient" | "limits" | "maxBodyLength">,
   values: OutgoingDraftValues,
-): OutgoingDraftValues | undefined {
-  const parsed = OutgoingDraftValues.safeParse(values);
-  if (!parsed.success || parsed.data.kind !== draft.values.kind) return undefined;
-  if (parsed.data.kind === "message") {
-    if (draft.toReadOnly && parsed.data.to !== draft.values.to) return undefined;
-    if (draft.maxLength !== undefined && parsed.data.body.length > draft.maxLength)
-      return undefined;
-    return parsed.data;
+): boolean {
+  if (!OutgoingDraftValues.safeParse(values).success) return false;
+  if (draft.maxBodyLength !== undefined && values.body.length > draft.maxBodyLength) return false;
+  if (values.kind === "email") {
+    const to = parseEmailAddressList(values.to);
+    const cc = parseOptionalEmailAddressList(values.cc);
+    const bcc = parseOptionalEmailAddressList(values.bcc);
+    if (!to || !cc || !bcc) return false;
+    if (draft.singleRecipient && to.length !== 1) return false;
+    if (values.cc !== undefined && !draft.keys.cc) return false;
+    if (values.bcc !== undefined && !draft.keys.bcc) return false;
+    const limits = draft.limits;
+    if (limits?.requireBody && values.body.trim().length === 0) return false;
+    if (
+      limits?.maxSubjectLength !== undefined &&
+      values.subject.trim().length > limits.maxSubjectLength
+    )
+      return false;
+    if (
+      limits?.maxRecipients !== undefined &&
+      to.length + cc.length + bcc.length > limits.maxRecipients
+    )
+      return false;
   }
-  const toFormat = draft.formats?.to ?? "single";
-  const toMax = draft.keys.extraTo || toFormat !== "single" ? MAX_EMAIL_DRAFT_RECIPIENTS : 1;
-  const toList = parseEmailRecipients(parsed.data.to, { max: toMax });
-  if (!toList) return undefined;
-  if (!draft.keys.cc && parsed.data.cc !== undefined) return undefined;
-  if (!draft.keys.bcc && parsed.data.bcc !== undefined) return undefined;
-  const ccFormat = draft.formats?.cc ?? "array";
-  const ccList =
-    parsed.data.cc !== undefined
-      ? parseEmailRecipients(parsed.data.cc, {
-          allowEmpty: true,
-          max: ccFormat === "single" ? 1 : MAX_EMAIL_DRAFT_RECIPIENTS,
-        })
-      : [];
-  if (!ccList) return undefined;
-  const bccFormat = draft.formats?.bcc ?? "array";
-  const bccList =
-    parsed.data.bcc !== undefined
-      ? parseEmailRecipients(parsed.data.bcc, {
-          allowEmpty: true,
-          max: bccFormat === "single" ? 1 : MAX_EMAIL_DRAFT_RECIPIENTS,
-        })
-      : [];
-  if (!bccList) return undefined;
-  return {
-    kind: "email",
-    to: formatEmailRecipients(toList),
-    subject: parsed.data.subject,
-    body: parsed.data.body,
-    ...(ccList.length > 0 ? { cc: formatEmailRecipients(ccList) } : {}),
-    ...(bccList.length > 0 ? { bcc: formatEmailRecipients(bccList) } : {}),
-  };
-}
-
-export function serializeDraftRecipients(
-  value: string | undefined,
-  format: OutgoingDraftRecipientFormat,
-  preferArray = false,
-): string | string[] | undefined {
-  const list = parseEmailRecipients(value ?? "", {
-    allowEmpty: true,
-    max: format === "single" ? 1 : MAX_EMAIL_DRAFT_RECIPIENTS,
-  });
-  if (!list || list.length === 0) return undefined;
-  if (format === "array") return list;
-  if (format === "string_or_array") {
-    return preferArray || list.length > 1 ? list : list[0];
-  }
-  return formatEmailRecipients(list);
+  return true;
 }
 
 /** Only a committed card replaces local edits with the server's reviewed values. */
 export function outgoingDraftPresentation(
-  card: { status?: "pending" | "answered"; answer?: string; expired?: true },
+  card: {
+    status?: "pending" | "answered";
+    answer?: string;
+    expired?: true;
+    actions?: readonly { id: string }[];
+  },
   stored: OutgoingDraftValues,
   edited: OutgoingDraftValues,
   canAnswer: boolean,
@@ -191,46 +166,35 @@ export function outgoingDraftPresentation(
         : canAnswer
           ? "pending"
           : "inactive";
+  const open = status === "pending";
   const shown = card.status === "answered" ? stored : edited;
-  return { status, shown, isEmail: shown.kind === "email" };
-}
-
-export function outgoingDraftAnswer(values: OutgoingDraftValues): string {
-  return JSON.stringify({ outgoingDraft: values });
-}
-
-export function outgoingDraftValuesEqual(a: OutgoingDraftValues, b: OutgoingDraftValues): boolean {
-  if (a.kind !== b.kind || a.to !== b.to || a.body !== b.body) return false;
-  if (a.kind === "message" || b.kind === "message") return a.kind === b.kind;
-  return (
-    a.subject === b.subject && (a.cc ?? "") === (b.cc ?? "") && (a.bcc ?? "") === (b.bcc ?? "")
-  );
-}
-
-/** Merges a newer server revision into local edits field-by-field so untouched fields stay current. */
-export function mergeOutgoingDraftValues(
-  base: OutgoingDraftValues,
-  local: OutgoingDraftValues,
-  incoming: OutgoingDraftValues,
-): OutgoingDraftValues {
-  if (base.kind !== incoming.kind || local.kind !== incoming.kind) return incoming;
-  if (incoming.kind === "message" || base.kind === "message" || local.kind === "message") {
-    return {
-      kind: "message",
-      to: local.to === base.to ? incoming.to : local.to,
-      body: local.body === base.body ? incoming.body : local.body,
-    };
-  }
-  const cc = (local.cc ?? "") === (base.cc ?? "") ? incoming.cc : local.cc;
-  const bcc = (local.bcc ?? "") === (base.bcc ?? "") ? incoming.bcc : local.bcc;
+  const isPost = shown.kind === "post";
+  const showCc =
+    shown.kind === "email" &&
+    (open ? edited.kind === "email" && edited.cc !== undefined : Boolean(shown.cc));
+  const showBcc =
+    shown.kind === "email" &&
+    (open ? edited.kind === "email" && edited.bcc !== undefined : Boolean(shown.bcc));
   return {
-    kind: "email",
-    to: local.to === base.to ? incoming.to : local.to,
-    subject: local.subject === base.subject ? incoming.subject : local.subject,
-    body: local.body === base.body ? incoming.body : local.body,
-    ...(cc !== undefined ? { cc } : {}),
-    ...(bcc !== undefined ? { bcc } : {}),
+    status,
+    open,
+    shown,
+    isEmail: shown.kind === "email",
+    isPost,
+    isReply: isPost && Boolean(shown.replyTo),
+    showCc,
+    showBcc,
+    hasAlways: Boolean(card.actions?.some((action) => action.id === "always")),
   };
+}
+
+export function outgoingDraftAnswer(
+  values: OutgoingDraftValues,
+  options?: { always?: boolean },
+): string {
+  return JSON.stringify(
+    options?.always ? { outgoingDraft: values, always: true } : { outgoingDraft: values },
+  );
 }
 
 export const CATALOG_APPROVAL_TOOL = "__rakazoCatalogTool";

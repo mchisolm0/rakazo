@@ -1,13 +1,17 @@
 import type { OutgoingDraft } from "@rakazo/contracts";
 import { CATALOG_APPROVAL_TOOL, outgoingDraftAnswer } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
-import { editOutgoingDraft } from "./outgoing-draft.js";
+import {
+  editOutgoingDraft,
+  outgoingDraftAnswerWantsAlways,
+  outgoingDraftEmailRecipients,
+} from "./outgoing-draft.js";
 
-const draft: OutgoingDraft = {
+const draft = {
   source: "Mail",
   keys: { to: "recipient", subject: "subject", body: "body" },
   values: { kind: "email", to: "first@example.test", subject: "Review", body: "First draft" },
-};
+} satisfies OutgoingDraft;
 const args = { recipient: "first@example.test", subject: "Review", body: "First draft" };
 const values = {
   kind: "email",
@@ -89,6 +93,34 @@ describe("editOutgoingDraft", () => {
     });
   });
 
+  it("preserves single-element array recipients and reply metadata", () => {
+    const arrayDraft = {
+      source: "Gmail",
+      keys: { to: "to", subject: "subject", body: "body" },
+      values: {
+        kind: "email",
+        to: "first@example.test",
+        subject: "Re: Intro",
+        body: "First draft",
+      },
+    } satisfies OutgoingDraft;
+    const effect = {
+      id: "effect",
+      request: {
+        to: ["first@example.test"],
+        subject: "Re: Intro",
+        body: "First draft",
+        replyThreadId: "thread-1",
+      },
+    };
+    expect(editOutgoingDraft(effect, arrayDraft, outgoingDraftAnswer(values))?.request).toEqual({
+      to: [values.to],
+      subject: values.subject,
+      body: values.body,
+      replyThreadId: "thread-1",
+    });
+  });
+
   it("can edit a conversation from a channel ID to a named channel", () => {
     const message = { kind: "message", to: "C12345", body: "Note" } as const;
     const update = { ...message, to: "#general" };
@@ -100,57 +132,35 @@ describe("editOutgoingDraft", () => {
     });
   });
 
-  it("enforces toReadOnly and maxLength on message drafts", () => {
-    const reviewDraft: OutgoingDraft = {
-      source: "Google Play review",
-      toReadOnly: true,
-      maxLength: 20,
-      keys: { to: "reviewKey", body: "body" },
-      values: {
-        kind: "message",
-        to: "play:com.app:rev-1",
-        body: "This initial draft is slightly too long",
-      },
+  it("edits a post's words but never which post it answers", () => {
+    const reply = { kind: "post", replyTo: "190", body: "Thanks" } as const;
+    const card = {
+      source: "X",
+      keys: { body: "text", replyTo: "reply_to" },
+      values: reply,
     };
-    const effect = {
-      id: "effect",
-      request: {
-        reviewKey: "play:com.app:rev-1",
-        body: "This initial draft is slightly too long",
-      },
-    };
+    const effect = { id: "effect", request: { text: "Thanks", reply_to: "190" } };
     expect(
-      editOutgoingDraft(
-        effect,
-        reviewDraft,
-        outgoingDraftAnswer({ kind: "message", to: "play:com.app:rev-2", body: "Thanks!" }),
-      ),
-    ).toBeUndefined();
-    expect(
-      editOutgoingDraft(
-        effect,
-        reviewDraft,
-        outgoingDraftAnswer({
-          kind: "message",
-          to: "play:com.app:rev-1",
-          body: "Still over twenty characters",
-        }),
-      ),
-    ).toBeUndefined();
-    expect(
-      editOutgoingDraft(
-        effect,
-        reviewDraft,
-        outgoingDraftAnswer({
-          kind: "message",
-          to: "play:com.app:rev-1",
-          body: "Thanks for trying!",
-        }),
-      )?.request,
+      editOutgoingDraft(effect, card, outgoingDraftAnswer({ ...reply, body: "Thank you" })),
     ).toEqual({
-      reviewKey: "play:com.app:rev-1",
-      body: "Thanks for trying!",
+      values: { ...reply, body: "Thank you" },
+      request: { text: "Thank you", reply_to: "190" },
     });
+    expect(
+      editOutgoingDraft(effect, card, outgoingDraftAnswer({ ...reply, replyTo: "191" })),
+    ).toEqual({ values: reply, request: { text: "Thanks", reply_to: "190" } });
+    const fresh = {
+      source: "X",
+      keys: { body: "text" },
+      values: { kind: "post", body: "Hi" },
+    } as const;
+    expect(
+      editOutgoingDraft(
+        { id: "effect", request: { text: "Hi" } },
+        fresh,
+        outgoingDraftAnswer({ ...fresh.values, replyTo: "190" }),
+      ),
+    ).toEqual({ values: fresh.values, request: { text: "Hi" } });
   });
 
   it("rejects an unreviewed request, invalid destination or extra arguments", () => {
@@ -174,156 +184,157 @@ describe("editOutgoingDraft", () => {
     ).toBeUndefined();
   });
 
-  it("edits array recipients, adds or clears cc and bcc, and preserves read-only from", () => {
-    const multiDraft: OutgoingDraft = {
-      source: "Fastmail",
-      from: "me@example.test",
-      keys: {
-        to: "to",
-        subject: "subject",
-        body: "textBody",
-        from: "from",
-        cc: "cc",
-        bcc: "bcc",
-      },
-      formats: { to: "array", cc: "array", bcc: "array" },
+  it("edits multiple to addresses, cc, bcc, and omitted subjects while enforcing singleRecipient", () => {
+    const multiDraft = {
+      source: "Email",
+      keys: { to: "to", cc: "cc", bcc: "bcc", subject: "subject", body: "text" },
       values: {
         kind: "email",
-        to: "sam@example.test",
-        cc: "alex@example.test",
-        subject: "Review",
+        to: "a@example.test, b@example.test",
+        cc: "c@example.test",
+        subject: "Re: Intro",
         body: "First draft",
       },
-    };
+    } satisfies OutgoingDraft;
     const effect = {
       id: "effect",
       request: {
-        from: "me@example.test",
-        to: ["sam@example.test"],
-        cc: ["alex@example.test"],
-        subject: "Review",
-        textBody: "First draft",
+        to: ["a@example.test", "b@example.test"],
+        cc: ["c@example.test"],
+        text: "First draft",
+        inReplyTo: "msg-1",
       },
     };
-    const nextValues = {
+    // Clearing cc removes it, leaving omitted subject omitted when unchanged.
+    const cleared = {
       kind: "email" as const,
-      to: "sam@example.test, pat@example.test",
+      to: "a@example.test, d@example.test",
       cc: "",
-      bcc: "archive@example.test",
-      subject: "Revised",
+      subject: "Re: Intro",
       body: "Updated draft",
     };
-    expect(editOutgoingDraft(effect, multiDraft, outgoingDraftAnswer(nextValues))).toEqual({
+    expect(editOutgoingDraft(effect, multiDraft, outgoingDraftAnswer(cleared))).toEqual({
       values: {
         kind: "email",
-        to: "sam@example.test, pat@example.test",
-        bcc: "archive@example.test",
-        subject: "Revised",
+        to: "a@example.test, d@example.test",
+        subject: "Re: Intro",
         body: "Updated draft",
       },
       request: {
-        from: "me@example.test",
-        to: ["sam@example.test", "pat@example.test"],
-        bcc: ["archive@example.test"],
-        subject: "Revised",
-        textBody: "Updated draft",
+        to: ["a@example.test", "d@example.test"],
+        cc: [],
+        text: "Updated draft",
+        inReplyTo: "msg-1",
       },
     });
+    // Editing an omitted subject writes the new subject onto the request.
+    const editedSubject = { ...cleared, cc: "e@example.test", subject: "New subject" };
     expect(
-      editOutgoingDraft(
-        { ...effect, request: { ...effect.request, from: "other@example.test" } },
-        multiDraft,
-        outgoingDraftAnswer(nextValues),
-      ),
-    ).toBeUndefined();
-  });
+      editOutgoingDraft(effect, multiDraft, outgoingDraftAnswer(editedSubject))?.request,
+    ).toEqual({
+      to: ["a@example.test", "d@example.test"],
+      cc: ["e@example.test"],
+      subject: "New subject",
+      text: "Updated draft",
+      inReplyTo: "msg-1",
+    });
+    expect(outgoingDraftEmailRecipients(editedSubject)).toEqual([
+      "a@example.test",
+      "d@example.test",
+      "e@example.test",
+    ]);
+    expect(
+      outgoingDraftAnswerWantsAlways(outgoingDraftAnswer(editedSubject, { always: true })),
+    ).toBe(true);
+    expect(outgoingDraftAnswerWantsAlways(outgoingDraftAnswer(editedSubject))).toBe(false);
 
-  it("rejects multiple To addresses on a single-recipient draft and undeclared cc/bcc", () => {
-    const effect = { id: "effect", request: args };
+    // A single-recipient tool rejects multiple To addresses; a draft without cc key rejects cc.
+    const single = { ...draft, singleRecipient: true as const };
     expect(
       editOutgoingDraft(
-        effect,
-        draft,
+        { id: "effect", request: args },
+        single,
         outgoingDraftAnswer({ ...values, to: "a@example.test, b@example.test" }),
       ),
     ).toBeUndefined();
     expect(
-      editOutgoingDraft(effect, draft, outgoingDraftAnswer({ ...values, cc: "copy@example.test" })),
+      editOutgoingDraft(
+        { id: "effect", request: args },
+        draft,
+        outgoingDraftAnswer({ ...values, cc: "c@example.test" }),
+      ),
+    ).toBeUndefined();
+
+    // Clearing a string cc removes the optional field instead of writing an empty string.
+    const stringCcEffect = {
+      id: "effect",
+      request: { to: "a@example.test", cc: "c@example.test", subject: "Hi", text: "Hello" },
+    };
+    const stringCcDraft = {
+      source: "Email",
+      keys: { to: "to", cc: "cc", subject: "subject", body: "text" },
+      limits: { requireBody: true as const, maxSubjectLength: 500, maxRecipients: 10 },
+      values: {
+        kind: "email" as const,
+        to: "a@example.test",
+        cc: "c@example.test",
+        subject: "Hi",
+        body: "Hello",
+      },
+    } satisfies OutgoingDraft;
+    expect(
+      editOutgoingDraft(
+        stringCcEffect,
+        stringCcDraft,
+        outgoingDraftAnswer({ ...stringCcDraft.values, cc: "" }),
+      )?.request,
+    ).toEqual({ to: "a@example.test", subject: "Hi", text: "Hello" });
+
+    // Sender limits reject empty bodies, overly long subjects, and too many recipients.
+    expect(
+      editOutgoingDraft(
+        stringCcEffect,
+        stringCcDraft,
+        outgoingDraftAnswer({ ...stringCcDraft.values, body: "   " }),
+      ),
+    ).toBeUndefined();
+    expect(
+      editOutgoingDraft(
+        stringCcEffect,
+        stringCcDraft,
+        outgoingDraftAnswer({ ...stringCcDraft.values, subject: "s".repeat(501) }),
+      ),
+    ).toBeUndefined();
+    expect(
+      editOutgoingDraft(
+        stringCcEffect,
+        stringCcDraft,
+        outgoingDraftAnswer({
+          ...stringCcDraft.values,
+          to: Array.from({ length: 10 }, (_, i) => `u${i}@example.test`).join(", "),
+          cc: "extra@example.test",
+        }),
+      ),
     ).toBeUndefined();
   });
 
-  it("round-trips split recipient_email + extra_recipients and upgrades string_or_array recipients", () => {
-    const splitDraft: OutgoingDraft = {
-      source: "Gmail",
-      from: "me@example.test",
-      keys: {
-        to: "recipient_email",
-        extraTo: "extra_recipients",
-        from: "from_email",
-        subject: "subject",
-        body: "body",
-      },
-      formats: { to: "single" },
-      values: {
-        kind: "email",
-        to: "sam@example.test",
-        subject: "Review",
-        body: "Draft",
-      },
+  it("keeps a reply's target and its tool's length limit whatever the client answers", () => {
+    const values = { kind: "message" as const, to: "feedback-1", body: "Far too long a reply" };
+    const draft: OutgoingDraft = {
+      source: "Scryve feedback",
+      lockedRecipient: true,
+      maxBodyLength: 10,
+      keys: { to: "requestId", body: "text" },
+      values,
     };
-    const splitEffect = {
-      id: "effect",
-      request: {
-        from_email: "me@example.test",
-        recipient_email: "sam@example.test",
-        subject: "Review",
-        body: "Draft",
-      },
-    };
-    expect(
+    const effect = { id: "effect", request: { requestId: "feedback-1", text: values.body } };
+    const answer = (body: string) =>
       editOutgoingDraft(
-        splitEffect,
-        splitDraft,
-        outgoingDraftAnswer({
-          kind: "email",
-          to: "sam@example.test, alex@example.test",
-          subject: "Review",
-          body: "Draft",
-        }),
-      )?.request,
-    ).toEqual({
-      from_email: "me@example.test",
-      recipient_email: "sam@example.test",
-      extra_recipients: ["alex@example.test"],
-      subject: "Review",
-      body: "Draft",
-    });
-
-    const unionDraft: OutgoingDraft = {
-      source: "Fastmail",
-      keys: { to: "to", subject: "subject", body: "body" },
-      formats: { to: "string_or_array" },
-      values: { kind: "email", to: "sam@example.test", subject: "Review", body: "Draft" },
-    };
-    const unionEffect = {
-      id: "effect",
-      request: { to: "sam@example.test", subject: "Review", body: "Draft" },
-    };
-    expect(
-      editOutgoingDraft(
-        unionEffect,
-        unionDraft,
-        outgoingDraftAnswer({
-          kind: "email",
-          to: "sam@example.test, pat@example.test",
-          subject: "Review",
-          body: "Draft",
-        }),
-      )?.request,
-    ).toEqual({
-      to: ["sam@example.test", "pat@example.test"],
-      subject: "Review",
-      body: "Draft",
-    });
+        effect,
+        draft,
+        outgoingDraftAnswer({ kind: "message", to: "feedback-2", body }),
+      );
+    expect(answer("Thanks!")?.request).toEqual({ requestId: "feedback-1", text: "Thanks!" });
+    expect(answer("Still too long")).toBeUndefined();
   });
 });

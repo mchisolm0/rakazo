@@ -1,20 +1,22 @@
 export type NotificationRoute =
   | {
       pathname: "/thread";
-      params: { botId: string; threadId?: string; spaceId?: string; name?: string };
-    }
-  | {
-      pathname: "/group-thread";
-      params: { groupId: string; threadId?: string; spaceId?: string; name?: string };
-    }
-  | {
-      pathname: "/topic";
       params: {
         botId: string;
-        topicId: string;
         threadId?: string;
         spaceId?: string;
         name?: string;
+        messageId?: string;
+      };
+    }
+  | {
+      pathname: "/group-thread";
+      params: {
+        groupId: string;
+        threadId?: string;
+        spaceId?: string;
+        name?: string;
+        messageId?: string;
       };
     };
 
@@ -54,17 +56,16 @@ export function notificationOpenTarget(data: unknown): NotificationRoute | null 
   const threadId = notificationField(record, "threadId");
   const spaceId = notificationField(record, "spaceId");
   const name = notificationField(record, "name");
+  const messageId = notificationField(record, "messageId");
   const shared = {
     ...(threadId ? { threadId } : {}),
     ...(spaceId ? { spaceId } : {}),
     ...(name ? { name } : {}),
+    ...(messageId ? { messageId } : {}),
   };
   const groupId = notificationField(record, "groupId");
   if (groupId) return { pathname: "/group-thread", params: { groupId, ...shared } };
   const botId = notificationField(record, "botId");
-  // A run in a topic of the bot's chat opens that topic, where its question or reply is.
-  const topicId = notificationField(record, "topicId");
-  if (botId && topicId) return { pathname: "/topic", params: { botId, topicId, ...shared } };
   if (botId) return { pathname: "/thread", params: { botId, ...shared } };
   return null;
 }
@@ -139,4 +140,38 @@ export function threadRouteSpaceOnFocus(input: ThreadRouteFocus): ThreadRouteFoc
     liveSpaceId: input.liveSpaceId,
     switchFailed: false,
   };
+}
+
+export type OpenedNotificationThread = {
+  botId?: string;
+  groupId?: string;
+  messageId?: string;
+  spaceId?: string;
+};
+const openedThreadListeners = new Set<(target: OpenedNotificationThread) => void>();
+
+/** Subscribes to notification taps that open or revisit a chat thread. */
+export function onNotificationThreadOpened(
+  listener: (target: OpenedNotificationThread) => void,
+): () => void {
+  openedThreadListeners.add(listener);
+  return () => {
+    openedThreadListeners.delete(listener);
+  };
+}
+
+/** Notifies mounted thread views that a notification tap opened or revisited `target`. */
+export function notifyNotificationThreadOpened(target: NotificationRoute): void {
+  const opened: OpenedNotificationThread =
+    target.pathname === "/group-thread"
+      ? {
+          groupId: target.params.groupId,
+          ...(target.params.messageId ? { messageId: target.params.messageId } : {}),
+        }
+      : {
+          botId: target.params.botId,
+          ...(target.params.messageId ? { messageId: target.params.messageId } : {}),
+        };
+  if (target.params.spaceId) opened.spaceId = target.params.spaceId;
+  for (const listener of openedThreadListeners) listener(opened);
 }

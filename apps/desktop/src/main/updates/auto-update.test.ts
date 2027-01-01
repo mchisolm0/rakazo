@@ -656,7 +656,7 @@ describe("DesktopUpdateController", () => {
       message: "The update could not be completed. Try again later.",
     });
     vi.mocked(fake.updater.quitAndInstall).mockImplementation(() => undefined);
-    expect(await controller.install()).toMatchObject({ phase: "ready", message: null });
+    expect(await controller.install()).toMatchObject({ phase: "installing", message: null });
     expect(fake.updater.quitAndInstall).toHaveBeenCalledTimes(3);
     expect(fake.updater.downloadUpdate).toHaveBeenCalledTimes(1);
   });
@@ -682,7 +682,7 @@ describe("DesktopUpdateController", () => {
     await controller.check(false);
     await vi.waitFor(() => expect(controller.state().phase).toBe("ready"));
 
-    expect(await controller.install()).toMatchObject({ phase: "ready", message: null });
+    expect(await controller.install()).toMatchObject({ phase: "installing", message: null });
     expect(fake.updater.quitAndInstall).toHaveBeenCalledTimes(1);
 
     fake.emit("error", new Error("installer failed after returning"));
@@ -693,7 +693,7 @@ describe("DesktopUpdateController", () => {
     });
     expect(onInstallFailure).toHaveBeenCalledTimes(1);
 
-    expect(await controller.install()).toMatchObject({ phase: "ready", message: null });
+    expect(await controller.install()).toMatchObject({ phase: "installing", message: null });
     expect(fake.updater.quitAndInstall).toHaveBeenCalledTimes(2);
     expect(fake.updater.downloadUpdate).toHaveBeenCalledTimes(1);
   });
@@ -716,7 +716,7 @@ describe("DesktopUpdateController", () => {
 
     fake.emit("error", new Error("socket hang up"));
     expect(controller.state()).toEqual(ready);
-    expect(await controller.install()).toMatchObject({ phase: "ready", message: null });
+    expect(await controller.install()).toMatchObject({ phase: "installing", message: null });
     expect(fake.updater.quitAndInstall).toHaveBeenCalledTimes(1);
   });
 
@@ -930,9 +930,12 @@ describe("DesktopUpdateController", () => {
       return fake;
     }
 
-    async function readyController(installed: string | null) {
+    async function readyController(installed: string | null | (() => string | null)) {
       const fake = readyUpdater();
-      const env = { ...packaged, installedVersion: () => installed };
+      const env = {
+        ...packaged,
+        installedVersion: typeof installed === "function" ? installed : () => installed,
+      };
       const controller = new DesktopUpdateController(env, async () => fake.updater, clock);
       await controller.check(false);
       await vi.waitFor(() => expect(controller.state().phase).toBe("ready"));
@@ -961,6 +964,16 @@ describe("DesktopUpdateController", () => {
       expect(fake.updater.quitAndInstall).not.toHaveBeenCalled();
     });
 
+    it("does not lock out install() if installBeforeQuit() skipped because disk version differed", async () => {
+      let diskVersion: string | null = "0.3.0";
+      const { fake, controller } = await readyController(() => diskVersion);
+      expect(controller.installBeforeQuit()).toBeNull();
+      expect(fake.updater.quitAndInstall).not.toHaveBeenCalled();
+      diskVersion = "0.1.0";
+      await controller.install();
+      expect(fake.updater.quitAndInstall).toHaveBeenCalledTimes(1);
+    });
+
     it("lets the app quit when staging fails", async () => {
       const { fake, controller } = await readyController("0.1.0");
       const installing = controller.installBeforeQuit();
@@ -980,5 +993,30 @@ describe("DesktopUpdateController", () => {
         vi.useRealTimers();
       }
     });
+  });
+
+  it("turns off autoInstallOnAppQuit when installOnQuit is false while keeping explicit install", async () => {
+    let fake: ReturnType<typeof fakeUpdater>;
+    fake = fakeUpdater({
+      checkForUpdates: vi.fn(async () => {
+        fake.emit("checking-for-update");
+        fake.emit("update-available", { version: "0.2.0" });
+      }),
+      downloadUpdate: vi.fn(async () => {
+        fake.emit("update-downloaded", { version: "0.2.0" });
+      }),
+    });
+    const controller = new DesktopUpdateController(
+      { ...packaged, installOnQuit: false },
+      async () => fake.updater,
+      clock,
+    );
+    await controller.check(false);
+    await vi.waitFor(() => expect(controller.state().phase).toBe("ready"));
+    expect(fake.updater.autoInstallOnAppQuit).toBe(false);
+    expect(controller.isInstalling()).toBe(false);
+    await controller.install();
+    expect(controller.isInstalling()).toBe(true);
+    expect(fake.updater.quitAndInstall).toHaveBeenCalledTimes(1);
   });
 });

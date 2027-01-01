@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { modelListCost } from "@rakazo/adapters";
 import type { UsageBreakdown, UsageBreakdownInput, UsageSummary } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -217,12 +216,9 @@ describeBreakdown("usage.breakdown", () => {
       outputTokens: 0,
       totalTokens: 0,
       costUsd: 0,
-      apiCostUsd: 0,
-      apiCostEstimated: false,
-      incomplete: [],
     });
 
-    // A call without a price leaves the cost a floor, and its own model's cost unknown.
+    // A call without a price leaves the cost as the sum of the others, marked partial.
     await prisma.usageRecord.create({
       data: {
         ...owner,
@@ -241,120 +237,13 @@ describeBreakdown("usage.breakdown", () => {
       runs: 2,
       modelCalls: 5,
       totalTokens: 207,
-      incomplete: ["costUsd", "apiCostUsd"],
+      partial: ["costUsd"],
     });
     expect(mixed.totals.costUsd).toBeCloseTo(0.0165);
     expect(mixed.models.find((m) => m.model === "unpriced")?.costUsd).toBeNull();
     expect(mixed.models.find((m) => m.model === "m1")?.costUsd).toBeCloseTo(0.0115);
-    // It has no list price either, so the API cost is the priced calls' cost and a floor.
-    expect(mixed.totals.apiCostUsd).toBeCloseTo(0.0165);
-    expect(mixed.models.find((m) => m.model === "unpriced")?.apiCostUsd).toBeNull();
-    expect(mixed.totals.apiCostEstimated).toBe(false);
-
-    // A call without a cost on a listed model, such as one a subscription covers, gets its list price.
-    await prisma.usageRecord.create({
-      data: {
-        ...owner,
-        botId: alpha.id,
-        runId: runA1,
-        parentRunId: runA1,
-        provider: "anthropic",
-        model: "claude-sonnet-5-5",
-        inputTokens: 1_000_000,
-        outputTokens: 0,
-        totalTokens: 1_000_000,
-      },
-    });
-    const listPrice = modelListCost("anthropic", "claude-sonnet-5-5", {
-      calls: 1,
-      counted: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 1, cacheWriteTokens: 1 },
-      tokens: { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
-    })?.usd;
-    expect(listPrice).toBeGreaterThan(0);
-    const listed = await get({ range: "30d", botId: alpha.id });
-    expect(listed.models.find((m) => m.model === "claude-sonnet-5-5")?.apiCostUsd).toBeCloseTo(
-      listPrice!,
-    );
-    expect(listed.totals.apiCostUsd).toBeCloseTo(0.0165 + listPrice!);
-    expect(listed.totals.apiCostEstimated).toBe(true);
-    expect(listed.overTime.reduce((sum, point) => sum + (point.apiCostUsd ?? 0), 0)).toBeCloseTo(
-      0.0165 + listPrice!,
-    );
-
-    // A month whose only call reports no tokens or cost reads unknown, not zero.
-    await prisma.usageRecord.create({
-      data: {
-        ...owner,
-        botId: alpha.id,
-        provider: "p",
-        model: "unpriced",
-        createdAt: new Date(dayStart - 200 * DAY),
-      },
-    });
-    const history = await get({ range: "all", botId: alpha.id });
-    expect(history.overTimeUnit).toBe("month");
-    const quietMonth = `${utcDay(dayStart - 200 * DAY).slice(0, 7)}-01`;
-    expect(history.overTime.find((point) => point.date === quietMonth)).toMatchObject({
-      modelCalls: 1,
-      totalTokens: null,
-      costUsd: null,
-      apiCostUsd: null,
-    });
-
-    // A call on that model without token counts leaves its list price standing, as a floor.
-    await prisma.usageRecord.create({
-      data: {
-        ...owner,
-        botId: alpha.id,
-        runId: runA1,
-        parentRunId: runA1,
-        provider: "anthropic",
-        model: "claude-sonnet-5-5",
-      },
-    });
-    const uncounted = (await get({ range: "30d", botId: alpha.id })).models.find(
-      (m) => m.model === "claude-sonnet-5-5",
-    );
-    expect(uncounted?.apiCostUsd).toBeCloseTo(listPrice!);
-    expect(uncounted?.incomplete).toContain("apiCostUsd");
-
-    // A listed model whose only call has no counts has nothing to price, so its cost stays unknown.
-    await prisma.usageRecord.create({
-      data: {
-        ...owner,
-        botId: alpha.id,
-        runId: runA1,
-        parentRunId: runA1,
-        provider: "anthropic",
-        model: "claude-opus-5-5",
-      },
-    });
-    const nothing = (await get({ range: "30d", botId: alpha.id })).models.find(
-      (m) => m.model === "claude-opus-5-5",
-    );
-    expect(nothing).toMatchObject({ apiCostUsd: null, apiCostEstimated: false });
-
-    // A call that reports only cache tokens is still priced, as a floor.
-    await prisma.usageRecord.create({
-      data: {
-        ...owner,
-        botId: alpha.id,
-        runId: runA1,
-        parentRunId: runA1,
-        provider: "anthropic",
-        model: "claude-haiku-5-5",
-        cacheReadTokens: 1_000_000,
-      },
-    });
-    const cacheOnly = (await get({ range: "30d", botId: alpha.id })).models.find(
-      (m) => m.model === "claude-haiku-5-5",
-    );
-    expect(cacheOnly?.apiCostUsd).toBeGreaterThan(0);
-    expect(cacheOnly).toMatchObject({ apiCostEstimated: true });
-    expect(cacheOnly?.incomplete).toContain("apiCostUsd");
 
     // A call with no token count leaves the total as the sum of the others, marked partial.
-    const counted = (await get({ range: "30d", botId: alpha.id })).totals;
     await prisma.usageRecord.create({
       data: {
         ...owner,
@@ -367,12 +256,27 @@ describeBreakdown("usage.breakdown", () => {
       },
     });
     const partial = await get({ range: "30d", botId: alpha.id });
-    expect(partial.totals).toMatchObject({
-      modelCalls: counted.modelCalls + 1,
-      totalTokens: counted.totalTokens,
+    expect(partial.totals).toMatchObject({ modelCalls: 6, totalTokens: 207 });
+    expect(partial.totals.partial).toContain("totalTokens");
+    expect(mixed.totals.partial ?? []).not.toContain("totalTokens");
+    // The only known price is a free call's, which says nothing about the rest.
+    await prisma.usageRecord.create({
+      data: {
+        ...owner,
+        botId: alpha.id,
+        runId: runA1,
+        parentRunId: runA1,
+        provider: "p",
+        model: "unpriced",
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        costUsd: 0,
+      },
     });
-    expect(partial.totals.incomplete).toContain("totalTokens");
-    expect(mixed.totals.incomplete).not.toContain("totalTokens");
+    const free = await get({ range: "30d", botId: alpha.id, provider: "p", model: "unpriced" });
+    expect(free.models[0]).toMatchObject({ modelCalls: 2, totalTokens: 2, costUsd: null });
+    expect(free.models[0]?.partial).toBeUndefined();
 
     // Input read from the cache is its own figure, unknown where a call did not measure it.
     await prisma.usageRecord.createMany({
@@ -393,7 +297,7 @@ describeBreakdown("usage.breakdown", () => {
     const cached = await get({ range: "30d", botId: alpha.id });
     expect(cached.models.find((m) => m.model === "caching")?.cachedTokens).toBe(42);
     expect(cached.models.find((m) => m.model === "m1")?.cachedTokens).toBeNull();
-    // One call without the figure makes the model's sum unknown, even beside measured ones.
+    // One call without the figure leaves the sum of the measured ones, marked partial.
     await prisma.usageRecord.createMany({
       data: [5, null].map((cacheReadTokens) => ({
         ...owner,
@@ -409,8 +313,11 @@ describeBreakdown("usage.breakdown", () => {
       })),
     });
     const mixedCache = await get({ range: "30d", botId: alpha.id });
-    expect(mixedCache.models.find((m) => m.model === "mixed-cache")?.cachedTokens).toBeNull();
-    // A row from before cache reads were measured holds a zero and no total: still unknown.
+    expect(mixedCache.models.find((m) => m.model === "mixed-cache")).toMatchObject({
+      cachedTokens: 5,
+      partial: ["cachedTokens"],
+    });
+    // A row from before cache reads were measured holds a zero and no total: not measured.
     await prisma.usageRecord.create({
       data: {
         ...owner,
@@ -425,12 +332,55 @@ describeBreakdown("usage.breakdown", () => {
       },
     });
     const older = await get({ range: "30d", botId: alpha.id });
-    expect(older.models.find((m) => m.model === "caching")?.cachedTokens).toBeNull();
+    expect(older.models.find((m) => m.model === "caching")).toMatchObject({
+      cachedTokens: 42,
+      partial: ["totalTokens", "cachedTokens"],
+    });
 
     const elsewhere = await rpc<UsageBreakdown>(app, other, "usage/breakdown", { range: "all" });
     expect(summary(elsewhere)).toEqual({ runs: 1, calls: 1, tokens: 1_000_000 });
     expect(names(elsewhere)).toEqual(["Elsewhere"]);
   }, 150000);
+
+  it("estimates calls that recorded no cost at list price, and marks the figures", async () => {
+    const cookie = await signup(app, `usage-list-price-${stamp}@rakazo.test`, "List price");
+    const { id: botId } = await rpc<{ id: string }>(app, cookie, "bots/create", {
+      name: "Subscriber",
+      title: "",
+      description: "",
+      instructions: "",
+      notifyOnFinish: false,
+    });
+    const { spaceId, userId } = await prisma.thread.findFirstOrThrow({ where: { botId } });
+    const model = "claude-sonnet-5-5";
+    const call = { spaceId, userId, botId, model, fundingSource: "customer" };
+    const tokens = { inputTokens: 1_000_000, outputTokens: 0, totalTokens: 1_000_000 };
+    await prisma.usageRecord.createMany({
+      data: [
+        { ...call, ...tokens, provider: "claude-code", billing: "subscription" },
+        { ...call, ...tokens, provider: "anthropic", billing: "api_key", costUsd: 1 },
+      ],
+    });
+    const { modelListCost } = await import("@rakazo/adapters");
+    const list = modelListCost({
+      provider: "claude-code",
+      model,
+      calls: 1,
+      counted: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      tokens: { ...tokens, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    })!.usd;
+    expect(list).toBeGreaterThan(0);
+
+    const breakdown = await rpc<UsageBreakdown>(app, cookie, "usage/breakdown", { range: "today" });
+    const summary = await rpc<UsageSummary>(app, cookie, "usage/summary", {});
+    for (const totals of [breakdown.totals, breakdown.overTime[0]!, summary]) {
+      expect(totals.costUsd).toBeCloseTo(1 + list);
+      expect(totals.costEstimated).toBe(true);
+    }
+    const paid = breakdown.models.find((row) => row.provider === "anthropic")!;
+    expect(paid.costUsd).toBeCloseTo(1);
+    expect(paid.costEstimated).toBeUndefined();
+  });
 
   it("splits usage by the routine that started each run", async () => {
     const cookie = await signup(app, `usage-breakdown-routine-${stamp}@rakazo.test`, "Routines");
@@ -452,16 +402,13 @@ describeBreakdown("usage.breakdown", () => {
     });
     const thread = await prisma.thread.findFirstOrThrow({ where: { botId: bot.id } });
     const owner = { spaceId: thread.spaceId, userId: thread.userId };
-    const task = await prisma.task.create({
-      data: { ...owner, botId: bot.id, threadId: thread.id, prompt: "p", status: "completed" },
-    });
     const run = (routineId: string | null, delegatedFromRunId: string | null = null) =>
       prisma.run.create({
         data: {
           ...owner,
           botId: bot.id,
           threadId: thread.id,
-          taskId: task.id,
+          prompt: "p",
           status: "completed",
           trigger: routineId ? "routine" : "user",
           routineId,
@@ -625,7 +572,7 @@ describeBreakdown("usage.breakdown", () => {
     );
   });
 
-  it("keeps a month's known totals when one of its days had only unpriced media", async () => {
+  it("keeps a month's known totals when one of its days had only unpriced media or failed calls", async () => {
     vi.setSystemTime(new Date("2026-05-15T12:00:00.000Z"));
     const cookie = await signup(app, `usage-media-month-${stamp}@rakazo.test`, "Monthly");
     const bot = await rpc<{ id: string }>(app, cookie, "bots/create", {
@@ -656,14 +603,25 @@ describeBreakdown("usage.breakdown", () => {
         row("answer", "2026-01-05T12:00:00.000Z", true),
         row("answer", "2026-05-10T12:00:00.000Z", true),
         row("image", "2026-05-11T12:00:00.000Z", false),
+        // The same gap in a model call leaves its month a lower bound.
+        row("answer", "2026-03-10T12:00:00.000Z", true),
+        row("answer", "2026-03-11T12:00:00.000Z", false),
       ],
     });
     const all = await rpc<UsageBreakdown>(app, cookie, "usage/breakdown", { range: "all" });
     expect(all.overTimeUnit).toBe("month");
-    expect(all.overTime.find((point) => point.date === "2026-05-01")).toMatchObject({
-      modelCalls: 2,
-      totalTokens: 1000,
-      costUsd: 1,
+    const month = (date: string) => all.overTime.find((point) => point.date === date);
+    const known = { modelCalls: 2, totalTokens: 1000, costUsd: 1 };
+    const figures = ["inputTokens", "outputTokens", "totalTokens", "costUsd"];
+    expect(month("2026-05-01")).toMatchObject(known);
+    expect(month("2026-05-01")?.partial).toBeUndefined();
+    expect(month("2026-03-01")).toMatchObject({ ...known, partial: figures });
+    const summary = await rpc<UsageSummary>(app, cookie, "usage/summary");
+    expect(summary).toMatchObject({ totalTokens: 3000, costUsd: 3, partial: figures });
+    expect(summary.models?.find((model) => model.model === "lab/chat")).toMatchObject({
+      totalTokens: 3000,
+      costUsd: 3,
+      partial: figures,
     });
   });
 

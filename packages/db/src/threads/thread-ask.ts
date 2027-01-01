@@ -6,6 +6,7 @@ import type {
   OneTimeCodeTarget,
 } from "@rakazo/contracts";
 import {
+  ALLOW_ANY_SITE_ANSWER,
   BOT_INSTRUCTIONS_MAX_LENGTH,
   BOT_SECRET_VALUE_MAX_LENGTH,
   encodeLoginSecret,
@@ -13,8 +14,9 @@ import {
   normalizeOneTimeCode,
 } from "@rakazo/contracts";
 import {
-  ACTIVE_RUN_STATUSES,
+  approvalEffectStatusSources,
   BACKGROUND_HELPER_TRIGGER,
+  ClientError,
   callIdFromClientNonce,
   instructionUpdateDiff,
   isApprovalAskBlock,
@@ -22,16 +24,26 @@ import {
   isSecretAskBlock,
   messageReaction,
   resolveAskChoice,
-  SITE_SENDING_TOOLS,
+  standingApprovalCommands,
+  standingApprovalSite,
   toolAllowsStandingApproval,
 } from "@rakazo/core";
-import { urlSite } from "@rakazo/core/egress";
 import { approvalEffectKey } from "@rakazo/core/node/approval-effect-key";
 import { recordSecurityEvent } from "../account/security-events.js";
-import { saveApprovalRule, storedBatchActions } from "../bots/approval-settings.js";
+import {
+  currentBatchStandingApproval,
+  saveStandingApprovals,
+  storedBatchActions,
+} from "../bots/approval-settings.js";
+import { updateBotRecipients } from "../bots/bot-email-sends.js";
 import { expireComputerExecutionLeases } from "../computers/computers.js";
 import type { Prisma, PrismaClient } from "../database/client.js";
-import { JsonObject, readJsonColumn } from "../database/json-column.js";
+import {
+  JsonColumnMismatchError,
+  JsonObject,
+  readJsonColumn,
+  reportJsonColumnOnce,
+} from "../database/json-column.js";
 import { THREAD_LOCK_TRANSACTION_OPTIONS } from "../database/transaction-retry.js";
 import { contentEncryptionOf } from "../encryption/content-encryption.js";
 import { deleteRunSecretsInTransaction } from "../runs/run-secrets.js";
@@ -40,18 +52,26 @@ import {
   retireIntroTurnCheckpoint,
 } from "../runs/run-turn-checkpoint.js";
 import { publishSpaceChange } from "../spaces/space-changes.js";
+import { choiceAskCheckpoint, multiSelectAnswer, resumeChoiceLabel } from "./choice-ask.js";
 import { notifyCommittedEvent, notifyRealtime } from "./event-stream.js";
 import type { FinalizeRunResult } from "./events.js";
 import { appendEventInTransaction, transientRunEventsWhere } from "./events.js";
-import { changeMessageBlocks, pendingAskIn, readMessageBlocks } from "./message-blocks.js";
-
-export { pendingAskIn };
-
+import {
+  changeMessageBlocks,
+  isRecordingTurn,
+  isRunStatusEcho,
+  pendingAskIn,
+  readMessageBlocks,
+} from "./message-blocks.js";
 import { createThreadMessageInTransaction, loadMessageAuthor } from "./messages.js";
-import { editOutgoingDraft } from "./outgoing-draft.js";
+import {
+  approvedSendEmailRecipients,
+  editOutgoingDraft,
+  outgoingDraftAnswerWantsAlways,
+  parseEditedInstructionsAnswer,
+} from "./outgoing-draft.js";
+import { STRATEGIC_INITIATIVE_NONCE_PREFIX } from "./run-analytics.js";
 import { createPendingSteeringRun, releaseUnreadHandovers } from "./thread-steering.js";
-
-export const STRATEGIC_INITIATIVE_NONCE_PREFIX = "strategic-initiative";
 
 /** A one-time answer longer than a saved value may be. Nothing is stored or echoed. */
 export class AnswerTooLongError extends Error {
@@ -73,40 +93,12 @@ export interface PauseRunForInput {
   leaseFence: number;
   blocks: MessageBlock[];
   /**
-   * Unredacted choice actions for resume. Persisted only on the run checkpoint
+   * Choice actions for resume, with one-time location removed. Persisted only on the run checkpoint
    * (not in message blocks) so clients still see redacted labels.
    */
   offeredActions?: Array<{ id: string; label: string }>;
   /** Commits with the pause, as a job that must exist once the run waits. */
   onPaused?: (tx: Prisma.TransactionClient) => Promise<void>;
-}
-
-const CHOICE_ASK_CHECKPOINT_KIND = "choice_ask_v1";
-
-function choiceAskCheckpoint(actions: Array<{ id: string; label: string }>): string {
-  return JSON.stringify({ kind: CHOICE_ASK_CHECKPOINT_KIND, actions });
-}
-
-function resumeChoiceLabel(
-  selected: { id: string; label: string },
-  checkpoint: string | null | undefined,
-): string {
-  if (!checkpoint) return selected.label;
-  try {
-    const parsed = JSON.parse(checkpoint) as {
-      kind?: string;
-      actions?: Array<{ id?: unknown; label?: unknown }>;
-    };
-    if (parsed.kind !== CHOICE_ASK_CHECKPOINT_KIND || !Array.isArray(parsed.actions)) {
-      return selected.label;
-    }
-    const offered = parsed.actions.find((action) => action.id === selected.id);
-    return typeof offered?.label === "string" && offered.label.length > 0
-      ? offered.label
-      : selected.label;
-  } catch {
-    return selected.label;
-  }
 }
 
 /**
@@ -115,17 +107,16 @@ function resumeChoiceLabel(
  * its instructions and every earlier answer; otherwise the resumed attempt forgets them.
  */
 function resumePrompt(
-  run: { trigger: string; task?: { prompt: string } | null },
+  run: { trigger: string; prompt: string },
   question: string,
   answer: string,
 ): string {
   if (isConversationalRun(run.trigger)) return answer;
-  return [run.task?.prompt.trim(), `${question.trim()}\nAnswer: ${answer}`]
-    .filter(Boolean)
-    .join("\n\n");
+  return [run.prompt.trim(), `${question.trim()}\nAnswer: ${answer}`].filter(Boolean).join("\n\n");
 }
 
 export interface AnswerRunInput {
+  approvalEffectId?: string;
   /** A composer message already accepted in this transaction, never client-supplied. */
   answerMessageId?: string;
   spaceId: string;
@@ -134,6 +125,7 @@ export interface AnswerRunInput {
   messageId: string;
   answeredByUserId: string;
   answer: string;
+  choiceIds?: string[];
   /** Identifies a spoken answer as part of a live voice call. */
   clientNonce?: string;
   /** A login card's answer, one per requested field. */
@@ -241,7 +233,7 @@ async function commitAnswerRunInput(
       trigger: true,
       clientNonce: true,
       taskId: true,
-      task: { select: { prompt: true } },
+      prompt: true,
     },
   });
   // An answer resumes the run with its user's credentials and rules, so in a shared space only
@@ -260,8 +252,20 @@ async function commitAnswerRunInput(
   const { entry: pendingAskEntry, ask: pendingAsk } = found;
   const approvalAsk = isApprovalAskBlock(pendingAsk);
   const secretAsk = isSecretAskBlock(pendingAsk);
+  const callId = callIdFromClientNonce(input.clientNonce);
+  // Another client may have answered the previous question while this answer was in flight.
+  if (callId && (approvalAsk || secretAsk)) return null;
+  if (
+    input.approvalEffectId &&
+    (!approvalAsk || input.approvalEffectId !== pendingAsk.approvalEffectId)
+  )
+    return null;
   const choiceAsk = !approvalAsk && !secretAsk && Boolean(pendingAsk.actions?.length);
-  const selectedChoice = choiceAsk ? resolveAskChoice(input.answer, pendingAsk.actions) : undefined;
+  const { selected, otherAnswer } = input.choiceIds
+    ? multiSelectAnswer(pendingAsk, input.choiceIds, input.answer, Boolean(input.clientNonce))
+    : {};
+  const selectedChoice =
+    choiceAsk && !input.choiceIds ? resolveAskChoice(input.answer, pendingAsk.actions) : undefined;
   const dismissed = Boolean(input.dismiss);
   // A secret request can be turned down; every other card needs an answer.
   if (dismissed && (!secretAsk || input.answer)) return null;
@@ -301,25 +305,27 @@ async function commitAnswerRunInput(
   let editedInstructions: string | undefined;
   let editedDraft: ReturnType<typeof editOutgoingDraft>;
   let approvalAnswer = input.answer;
-  if (approvalAsk && pendingAsk.instructionUpdate && input.answer.startsWith("{")) {
-    try {
-      const edited = JSON.parse(input.answer);
-      if (
-        typeof edited.instructions !== "string" ||
-        edited.instructions.length > BOT_INSTRUCTIONS_MAX_LENGTH ||
-        Object.keys(edited).length !== 1
-      )
-        return null;
-      editedInstructions = edited.instructions;
+  if (approvalAsk && pendingAsk.instructionUpdate) {
+    const parsed = parseEditedInstructionsAnswer(input.answer, BOT_INSTRUCTIONS_MAX_LENGTH);
+    if (parsed === null) return null;
+    if (parsed !== undefined) {
+      editedInstructions = parsed;
       approvalAnswer = "allow";
-    } catch {
-      return null;
     }
   }
-  let standingApproval: { site: string | undefined; tools: string[] } | undefined;
+  let standingApproval:
+    | {
+        site: string | undefined;
+        commands?: string[];
+        tools: NonNullable<ReturnType<typeof storedBatchActions>>;
+      }
+    | undefined;
 
   if (approvalAsk) {
-    if (pendingAsk.outgoingDraft && input.answer !== "deny") approvalAnswer = "allow";
+    if (pendingAsk.outgoingDraft && input.answer !== "deny")
+      approvalAnswer = outgoingDraftAnswerWantsAlways(input.answer) ? "always" : "allow";
+    // Every site is an Always allow whose site rule covers them all.
+    if (approvalAnswer === ALLOW_ANY_SITE_ANSWER && pendingAsk.anySite) approvalAnswer = "always";
     if (!pendingAsk.actions?.some((action) => action.id === approvalAnswer)) return null;
     approvalEffect = await tx.externalEffect.findFirst({
       where: {
@@ -330,7 +336,7 @@ async function commitAnswerRunInput(
       },
     });
     if (!approvalEffect) return null;
-    if (pendingAsk.outgoingDraft && approvalAnswer === "allow") {
+    if (pendingAsk.outgoingDraft && (approvalAnswer === "allow" || approvalAnswer === "always")) {
       editedDraft = editOutgoingDraft(approvalEffect, pendingAsk.outgoingDraft, input.answer);
       if (!editedDraft) return null;
     }
@@ -343,19 +349,36 @@ async function commitAnswerRunInput(
       )
         return null;
     }
-    if (input.answer === "always") {
+    if (pendingAsk.emailRecipients) {
+      if (approvalEffect.kind !== "send_email") return null;
+    } else if (input.answer === "always" || input.answer === ALLOW_ANY_SITE_ANSWER) {
       if (run.userId !== input.answeredByUserId) return null;
-      // A request to a site allows only that site. A batch allows its individual actions.
-      const site = alwaysAllowedSite(approvalEffect);
-      const tools =
-        site || approvalEffect.kind === "web_fetch"
-          ? []
-          : (storedBatchActions(approvalEffect.batchActions) ?? [approvalEffect.kind]).filter(
-              toolAllowsStandingApproval,
-            );
-      standingApproval = { site, tools };
+      // A request to a site allows only that site. A shell command allows only its command prefix.
+      const site = standingApprovalSite(approvalEffect, input.answer);
+      const commands = !site ? standingApprovalCommands(approvalEffect) : undefined;
+      let tools: NonNullable<ReturnType<typeof storedBatchActions>> = [];
+      if (
+        !site &&
+        !commands?.length &&
+        approvalEffect.kind !== "web_fetch" &&
+        approvalEffect.kind !== "shell"
+      ) {
+        try {
+          const actions = storedBatchActions(approvalEffect.batchActions, approvalEffect.id) ?? [
+            approvalEffect.kind,
+          ];
+          tools = await currentBatchStandingApproval(
+            tx,
+            actions.filter((tool) => typeof tool !== "string" || toolAllowsStandingApproval(tool)),
+          );
+        } catch (error) {
+          if (!(error instanceof JsonColumnMismatchError)) throw error;
+          reportJsonColumnOnce("Skipping standing approval for invalid batch actions", error.row);
+        }
+      }
+      standingApproval = { site, commands, tools };
       // A legacy card can still acknowledge one call. Show what was actually approved.
-      if (!site && tools.length === 0) approvalAnswer = "allow";
+      if (!site && !commands?.length && tools.length === 0) approvalAnswer = "allow";
     }
   }
 
@@ -397,8 +420,14 @@ async function commitAnswerRunInput(
     await retireIntroTurnCheckpoint(tx, { id: input.runId, spaceId: input.spaceId });
   }
 
-  const recordedAnswer = secretAsk ? "" : (selectedChoice?.id ?? approvalAnswer);
-  const callId = callIdFromClientNonce(input.clientNonce);
+  const recordedAnswer = secretAsk
+    ? ""
+    : (selected
+        ?.map((action) => action.label)
+        .concat(otherAnswer || [])
+        .join(", ") ??
+      selectedChoice?.id ??
+      approvalAnswer);
   const recordsCallUtterance = Boolean(callId && !secretAsk);
 
   // Give spoken answers the same durable, call-scoped user utterance as other voice turns.
@@ -426,50 +455,62 @@ async function commitAnswerRunInput(
   }
 
   if (approvalAsk) {
-    if (pendingAsk.instructionUpdate) {
-      if (editedInstructions !== undefined) {
-        const stored = await tx.externalEffect.findUniqueOrThrow({
-          where: { id: approvalEffect!.id },
-        });
-        // The approved action is rebuilt from this request, so another shape is rejected.
-        const request = readJsonColumn(
-          JsonObject,
-          stored.request,
-          { table: "external_effects", column: "request", id: stored.id },
-          "reject",
-        );
-        await tx.externalEffect.update({
-          where: { id: approvalEffect!.id },
-          data: {
-            request: { ...request, instructions: editedInstructions } as Prisma.InputJsonObject,
-            idempotencyKey: approvalEffectKey(input.runId, approvalEffect!.kind, {
-              ...request,
-              instructions: editedInstructions,
-            }),
-          },
-        });
-      }
+    if (pendingAsk.instructionUpdate && editedInstructions !== undefined) {
+      const stored = await tx.externalEffect.findUniqueOrThrow({
+        where: { id: approvalEffect!.id },
+      });
+      // The approved action is rebuilt from this request, so another shape is rejected.
+      const request = readJsonColumn(
+        JsonObject,
+        stored.request,
+        { table: "external_effects", column: "request", id: stored.id },
+        "reject",
+      );
+      await tx.externalEffect.update({
+        where: { id: approvalEffect!.id },
+        data: {
+          request: { ...request, instructions: editedInstructions } as Prisma.InputJsonObject,
+          idempotencyKey: approvalEffectKey(input.runId, approvalEffect!.kind, {
+            ...request,
+            instructions: editedInstructions,
+          }),
+        },
+      });
     }
-    const allowed = approvalAnswer === "allow" || approvalAnswer === "always";
-    await tx.externalEffect.update({
-      where: { id: approvalEffect!.id },
+    const decided =
+      approvalAnswer === "allow" || approvalAnswer === "always" ? "approved" : "denied";
+    const approvedEmailRecipients = approvedSendEmailRecipients(
+      approvalEffect!,
+      decided,
+      editedDraft,
+      pendingAsk,
+    );
+    const answered = await tx.externalEffect.updateMany({
+      where: { id: approvalEffect!.id, status: approvalEffectStatusSources(decided) },
       // An expired card carries a result, so a later call may ask again: nobody denied it.
       data: {
-        status: allowed ? "approved" : "denied",
+        status: decided,
+        ...(approvedEmailRecipients ? { approvedEmailRecipients } : {}),
         ...(editedDraft ? { request: editedDraft.request as Prisma.InputJsonValue } : {}),
         ...(expired ? { result: APPROVAL_EXPIRED_RESULT } : {}),
       },
     });
+    // The run's waiting_input -> queued claim above already serializes answers to this card.
+    if (answered.count !== 1)
+      throw new ClientError("CONFLICT", "This request was already answered.");
+    if (approvalAnswer === "always" && approvedEmailRecipients)
+      await updateBotRecipients(
+        tx,
+        { botId: run.botId, spaceId: input.spaceId, userId: run.userId },
+        approvedEmailRecipients,
+        true,
+      );
     if (standingApproval) {
-      const { site, tools } = standingApproval;
-      // Saved where the member's confirmations apply in this Space: the account or its override.
-      for (const tool of site ? [site] : tools) {
-        await saveApprovalRule(
-          tx,
-          { userId: input.answeredByUserId, spaceId: input.spaceId },
-          { effect: "always_allow", matchKind: site ? "site" : "tool", matchValue: tool },
-        );
-      }
+      await saveStandingApprovals(
+        tx,
+        { userId: run.userId, spaceId: input.spaceId },
+        standingApproval,
+      );
     }
   } else if (dismissed) {
     // Nothing is stored. The bot's request_secret call returns the dismissal, and the resumed
@@ -478,8 +519,8 @@ async function commitAnswerRunInput(
       where: secretRequest,
       data: { status: "completed", result: DISMISSED_SECRET_RESULT },
     });
-    await tx.task.update({
-      where: { id: run.taskId },
+    await tx.run.update({
+      where: { taskId: run.taskId },
       data: { prompt: resumePrompt(run, pendingAsk.text, DISMISSED_SECRET_PROMPT) },
       select: { id: true },
     });
@@ -500,7 +541,7 @@ async function commitAnswerRunInput(
         runId: input.runId,
         spaceId: input.spaceId,
         kind: "request_secret",
-        status: "intended",
+        status: approvalEffectStatusSources("approved"),
       },
       data: {
         status: "approved",
@@ -508,16 +549,20 @@ async function commitAnswerRunInput(
       },
     });
   } else {
-    const resumeLabel = selectedChoice
-      ? resumeChoiceLabel(selectedChoice, run.checkpoint)
-      : undefined;
-    await tx.task.update({
-      where: { id: run.taskId },
+    const picked = selected ?? (selectedChoice ? [selectedChoice] : undefined);
+    const selection = picked
+      ?.map(
+        (choice) => `Selected choice ${choice.id}: ${resumeChoiceLabel(choice, run.checkpoint)}`,
+      )
+      .concat(otherAnswer ? [`Other: ${otherAnswer}`] : [])
+      .join("\n");
+    await tx.run.update({
+      where: { taskId: run.taskId },
       data: {
         prompt: resumePrompt(
           { ...run, trigger: resumedTrigger },
           pendingAsk.text,
-          selectedChoice ? `Selected choice ${selectedChoice.id}: ${resumeLabel}` : input.answer,
+          selection ?? input.answer,
         ),
       },
       select: { id: true },
@@ -532,6 +577,8 @@ async function commitAnswerRunInput(
           ...block,
           status: "answered" as const,
           answer: recordedAnswer,
+          ...(otherAnswer ? { otherAnswer } : {}),
+          ...(selected ? { selectedIds: selected.map((action) => action.id) } : {}),
           ...(!secretAsk && input.answerMessageId
             ? { answerMessageId: input.answerMessageId }
             : {}),
@@ -569,7 +616,8 @@ async function commitAnswerRunInput(
     ...(approvalEffect
       ? {
           approval: {
-            decision: approvalAnswer,
+            // The audit tells an every-site grant from one site's.
+            decision: input.answer === ALLOW_ANY_SITE_ANSWER ? input.answer : approvalAnswer,
             effectKind: approvalEffect.kind,
             effectId: approvalEffect.id,
           },
@@ -611,6 +659,8 @@ export async function answerRunInput(
     });
   }
   await notifyRealtime(realtime, committed.threadId, committed.seq);
+  if (committed.approval?.effectKind === "send_email" && committed.approval.decision === "always")
+    await publishSpaceChange(realtime, input.spaceId, "mail");
   await publishSpaceChange(realtime, input.spaceId, "runs");
   return true;
 }
@@ -636,7 +686,7 @@ export async function retireWaitingQuestionInTransaction(
     botId: input.botId,
     status: "waiting_input",
   };
-  const run = await tx.run.findFirst({ where, select: { taskId: true, userId: true } });
+  const run = await tx.run.findFirst({ where, select: { userId: true } });
   if (!run) return false;
   const messages = await tx.message.findMany({
     where: { threadId: input.threadId, runId: input.runId, role: "bot" },
@@ -694,10 +744,6 @@ export async function retireWaitingQuestionInTransaction(
   await tx.attempt.updateMany({
     where: { runId: input.runId, status: "waiting_input" },
     data: { status: "cancelled", finishedAt: now },
-  });
-  await tx.task.updateMany({
-    where: { id: run.taskId, runs: { none: { status: { in: [...ACTIVE_RUN_STATUSES] } } } },
-    data: { status: "cancelled" },
   });
   for (const question of questions) {
     await tx.message.update({ where: { id: question.id }, data: { blocks: question.stored } });
@@ -757,17 +803,10 @@ async function waitsOnAnotherMember(
   return Boolean(run);
 }
 
-/** Read-only eligibility shared by image admission and composer free-text answers. */
-export async function eligibleWaitingTextAnswer(
+export async function eligibleWaitingTextQuestion(
   tx: Prisma.TransactionClient,
-  input: {
-    spaceId: string;
-    threadId: string;
-    runId: string;
-    answeredByUserId: string;
-    answer: string;
+  input: Pick<AnswerRunInput, "spaceId" | "threadId" | "runId" | "answeredByUserId"> & {
     beforeMessageSeq?: number;
-    /** A user message accepted by the composer in the same transaction. */
     answerMessageId?: string;
     /** Strict reaction target, which must identify this run's pending question. */
     messageId?: string;
@@ -775,16 +814,13 @@ export async function eligibleWaitingTextAnswer(
     replyToMessageId?: string;
   },
 ): Promise<string | null> {
-  const answer = input.answer.trim();
-  if (!answer) return null;
   const found = await findTextAnswerableAsk(tx, input);
   if (!found) return null;
   if (input.messageId !== undefined) {
     if (input.messageId !== found.messageId) return null;
   } else if (input.replyToMessageId !== found.messageId) {
-    // Reactions are projected beneath their target, not new transcript messages, and an unquoted
-    // message also passes over newer questions that wait on other members.
     let beforeSeq = input.beforeMessageSeq;
+    let canSkipWaitNotice = input.replyToMessageId === undefined;
     while (true) {
       const latest = await tx.message.findFirst({
         where: {
@@ -799,22 +835,35 @@ export async function eligibleWaitingTextAnswer(
           runId: true,
           blocks: true,
           replyToMessageId: true,
+          replyQuotes: true,
         },
       });
       if (!latest) return null;
-      // A row that lost entries held more than the one emoji a reaction is.
-      const { blocks, intact } = readMessageBlocks(latest);
       if (latest.id === found.messageId) break;
+      const { blocks, intact } = readMessageBlocks(latest);
+      if (!intact) return null;
+      if (canSkipWaitNotice && isRunStatusEcho(latest, blocks, input.runId)) {
+        canSkipWaitNotice = false;
+        beforeSeq = latest.seq;
+        continue;
+      }
       const passedOver =
-        intact &&
-        (messageReaction({ ...latest, blocks }) ||
-          (input.replyToMessageId === undefined &&
-            (await waitsOnAnotherMember(tx, input, latest, blocks))));
+        (await isRecordingTurn(tx, latest, blocks, input.runId)) ||
+        messageReaction({ ...latest, blocks }) ||
+        (input.replyToMessageId === undefined &&
+          (await waitsOnAnotherMember(tx, input, latest, blocks)));
       if (!passedOver) return null;
       beforeSeq = latest.seq;
     }
   }
   return found.messageId;
+}
+
+export async function eligibleWaitingTextAnswer(
+  tx: Prisma.TransactionClient,
+  input: Parameters<typeof eligibleWaitingTextQuestion>[1] & { answer: string },
+) {
+  return input.answer.trim() ? eligibleWaitingTextQuestion(tx, input) : null;
 }
 
 /** Commit only answers that pass the same read-only composer eligibility check. */
@@ -862,6 +911,7 @@ export async function pauseRunForInput(
         status: "waiting_input",
         leaseOwner: null,
         leaseExpiresAt: null,
+        wakeAt: null,
         ...(input.offeredActions?.length
           ? { checkpoint: choiceAskCheckpoint(input.offeredActions) }
           : {}),
@@ -937,13 +987,4 @@ export async function pauseRunForInput(
   );
   await publishSpaceChange(realtime, input.spaceId, "runs");
   return { continuationRunId: committed.continuationRunId };
-}
-
-function alwaysAllowedSite(effect: {
-  kind: string;
-  request: Prisma.JsonValue;
-}): string | undefined {
-  if (!SITE_SENDING_TOOLS.has(effect.kind)) return undefined;
-  const request = effect.request as { url?: unknown } | null;
-  return typeof request?.url === "string" ? urlSite(request.url) : undefined;
 }

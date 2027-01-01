@@ -1,23 +1,12 @@
 // @vitest-environment jsdom
 
 import type { MessageReaction, ThreadMessage } from "@rakazo/contracts";
-import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MessageHoverActions } from "./message-hover-actions";
-
-vi.mock("@lingui/react/macro", () => ({
-  Trans: ({ children }: { children: ReactNode }) => children,
-  useLingui: () => ({
-    t: (parts: TemplateStringsArray, ...values: unknown[]) =>
-      parts.reduce(
-        (text, part, index) => `${text}${index > 0 ? values[index - 1] : ""}${part}`,
-        "",
-      ),
-  }),
-}));
 
 const message: ThreadMessage = {
   id: "m1",
@@ -71,6 +60,31 @@ afterEach(() => {
   Reflect.deleteProperty(document, "execCommand");
 });
 
+it("lets a chart-only reply open and cancel page creation from More", async () => {
+  act(() =>
+    root.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MessageHoverActions
+          message={{ ...message, blocks: [{ kind: "chart", name: "sales", spec: {}, data: [] }] }}
+          pageTarget={{ botId: "bot" }}
+          side="start"
+          onReply={vi.fn()}
+          onMarkUnread={vi.fn()}
+          onReact={vi.fn<() => Promise<void>>()}
+        />
+      </QueryClientProvider>,
+    ),
+  );
+  await click(document.querySelector<HTMLButtonElement>('button[aria-label="More"]'));
+  await click(menuItem("Share as page"));
+  const dialog = document.querySelector('[role="alertdialog"]');
+  expect(dialog).not.toBeNull();
+  await click(
+    [...dialog!.querySelectorAll("button")].find((button) => button.textContent === "Cancel"),
+  );
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+});
+
 it("reports a copied message separately and keeps the same More button usable", async () => {
   let copiedText = "";
   stubExecCommand((active) => {
@@ -95,6 +109,21 @@ it("reports a copied message separately and keeps the same More button usable", 
   await click(trigger);
   expect(trigger?.getAttribute("aria-expanded")).toBe("true");
   expect(menuItem("Copy")).toBeDefined();
+});
+
+it("copies the message id without showing it", async () => {
+  let copiedText = "";
+  stubExecCommand((active) => {
+    copiedText = active instanceof HTMLTextAreaElement ? active.value : "";
+    return true;
+  });
+  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="More"]');
+  await click(trigger);
+  await click(menuItem("Copy id"));
+
+  expect(copiedText).toBe("m1");
+  expect(container.querySelector('[role="status"]')?.textContent).toBe("Copied");
+  expect(container.textContent).not.toContain("m1");
 });
 
 it("offers the message for manual copying when copying fails", async () => {
@@ -166,30 +195,6 @@ it("drops the copied confirmation when the message changes before it ends", asyn
   expect(trigger?.querySelector(".lucide-check")).toBeNull();
   expect(container.querySelector('[role="status"]')).toBe(status);
   expect(status?.textContent).toBe("");
-});
-
-it("offers Reply in thread only for a saved message, and only actions it was given", async () => {
-  const replyInThread = vi.fn();
-  act(() =>
-    root.render(
-      <MessageHoverActions message={message} side="start" onReplyInThread={replyInThread} />,
-    ),
-  );
-  expect(document.querySelector('button[aria-label="Reply"]')).toBeNull();
-  expect(document.querySelector('button[aria-label="React"]')).toBeNull();
-  await click(document.querySelector<HTMLButtonElement>('button[aria-label="Reply in thread"]'));
-  expect(replyInThread).toHaveBeenCalledWith(message);
-
-  act(() =>
-    root.render(
-      <MessageHoverActions
-        message={{ ...message, id: "subagent:run-1" }}
-        side="start"
-        onReplyInThread={replyInThread}
-      />,
-    ),
-  );
-  expect(document.querySelector('button[aria-label="Reply in thread"]')).toBeNull();
 });
 
 it("names the action group after the message so each message's buttons are told apart", () => {

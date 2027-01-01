@@ -9,7 +9,7 @@ import { cliEnv, stopProcessTree } from "../../../cli-models/cli-process.js";
  * and never passes it a key: the operator signs in once with `claude auth login`, or opts in to
  * the CLI's own headless token below, and every model request is the CLI's own.
  */
-export function claudeCodeCommand(): string {
+function claudeCodeCommand(): string {
   return process.env.RAKAZO_CLAUDE_CODE_COMMAND?.trim() || "claude";
 }
 

@@ -8,7 +8,6 @@ import { prependMobileMessagePage } from "../api/mobile-types";
 import { errorText } from "../api/user-error";
 import type { ThreadListScroll } from "./scroll/thread-list-scroll";
 import type { ThreadHistory } from "./thread-history";
-import { chatTargetInput } from "./thread-target";
 
 type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
 
@@ -25,8 +24,8 @@ export function useThreadPaging({
   history,
   scroll,
   botId,
+  sideThreadId,
   groupId,
-  topicId,
   visibleMessages,
   anchor,
   setError,
@@ -35,8 +34,8 @@ export function useThreadPaging({
   history: ThreadHistory;
   scroll: ThreadListScroll;
   botId?: string;
+  sideThreadId?: string;
   groupId?: string;
-  topicId?: string;
   visibleMessages: MobileMessage[];
   /** Where a jump target settles below the header. */
   anchor: number;
@@ -80,7 +79,7 @@ export function useThreadPaging({
     try {
       // Pages come back centered on the seq, so the one after the cursor overlaps what is loaded.
       const page = await rpc("threads/messages", {
-        ...chatTargetInput({ botId, groupId, topicId }),
+        ...(groupId ? { groupId } : { botId: botId!, sideThreadId }),
         around: { seq: probe },
       });
       if (epoch !== historyEpoch.current || pinnedAroundRef.current !== pinned || !snapRef.current)
@@ -133,15 +132,20 @@ export function useThreadPaging({
     if ((!botId && !groupId) || snap?.olderCursor == null || loadingOlder) return;
     loadingOlderContent.current = true;
     setLoadingOlder(true);
+    const before = snap.olderCursor;
     const epoch = historyEpoch.current;
     const pinned = pinnedAroundRef.current;
     try {
       const page = await rpc("threads/messages", {
-        ...chatTargetInput({ botId, groupId, topicId }),
-        before: snap.olderCursor,
+        ...(groupId ? { groupId } : { botId: botId!, sideThreadId }),
+        before,
         includePeerReceipts: true,
       });
-      if (epoch !== historyEpoch.current || pinnedAroundRef.current !== pinned) {
+      if (
+        epoch !== historyEpoch.current ||
+        pinnedAroundRef.current !== pinned ||
+        snapRef.current?.olderCursor !== before
+      ) {
         loadingOlderContent.current = false;
         return;
       }

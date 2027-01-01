@@ -1,5 +1,9 @@
 import { expectLinearTime } from "@rakazo/contracts/test-timing";
-import { MODEL_CONTEXT_TOO_SMALL_ERROR, VERBATIM_TOOL_RESULT_TOO_LARGE_ERROR } from "@rakazo/core";
+import {
+  MODEL_CONTEXT_TOO_SMALL_ERROR,
+  MODEL_REQUIRED_CONTEXT_ERROR,
+  VERBATIM_TOOL_RESULT_TOO_LARGE_ERROR,
+} from "@rakazo/core";
 import { describe, expect, it } from "vitest";
 import {
   ContextBudgetError,
@@ -10,6 +14,7 @@ import {
   selectContext,
   shortenToolResultText,
 } from "./context-selection.js";
+import { toolResultRecoveryNotice } from "./tool-result-recovery.prompt.js";
 
 const budget = {
   contextWindow: 2000,
@@ -26,7 +31,7 @@ describe("bounded context selection", () => {
     ).toThrow(MODEL_CONTEXT_TOO_SMALL_ERROR);
     expect(() =>
       selectContext([user("long ".repeat(2000))], { budget, strategy: "current" }),
-    ).toThrow("Required context exceeds the model context budget");
+    ).toThrow(MODEL_REQUIRED_CONTEXT_ERROR);
   });
   it("accounts for instructions, tools, images and output reserve", () => {
     expect(estimateContextTokens([{ type: "image", data: "base64" }], 1000)).toBeGreaterThan(1000);
@@ -138,7 +143,7 @@ describe("bounded context selection", () => {
         protectedIndexes: [0, 2],
         verbatimMcpServers: { ids: [], slugs: ["mail"] },
       }),
-    ).toThrow("Required context exceeds the model context budget");
+    ).toThrow(MODEL_REQUIRED_CONTEXT_ERROR);
   });
   it("keeps and shortens the unread tool step after steering", () => {
     const oldCall = {
@@ -292,6 +297,36 @@ describe("bounded context selection", () => {
     expect(new Set(starts).size).toBeLessThanOrEqual(5);
     expect(starts.every((start) => /[05]$/.test(start))).toBe(true);
   });
+  it("snaps forward to the next anchor when the previous anchor exceeds the earlier budget", () => {
+    // Anchors at 0 and 12 with ~220-token messages: backward extension to 0 exceeds earlier.tokens
+    // (1_200), so selection must snap forward to 12 instead of leaving a shifting non-anchor start.
+    const body = "detail ".repeat(80);
+    const starts: string[] = [];
+    for (let length = 16; length <= 20; length += 1) {
+      const history = Array.from({ length }, (_, index) => user(`exchange ${index} ${body}`));
+      const kept = selectContext(history, {
+        budget,
+        strategy: "retrieval",
+        recentExchanges: 2,
+        earlier: {
+          before: length - 1,
+          tokens: 1_200,
+          anchor: (message) => /^exchange (0|12) /.test(String(message.content)),
+        },
+      }).messages;
+      expect(kept).toEqual(history.slice(-kept.length));
+      // Must never drop the required recent 2 exchanges.
+      expect(kept.length).toBeGreaterThanOrEqual(2);
+      starts.push(String(kept[0]!.content).split(" ").slice(0, 2).join(" "));
+    }
+    expect(starts).toEqual([
+      "exchange 12",
+      "exchange 12",
+      "exchange 12",
+      "exchange 12",
+      "exchange 12",
+    ]);
+  });
   it("retains a warm useful prefix when budget allows, cold selection performs no summary work", () => {
     const history = Array.from({ length: 20 }, (_, index) => user(`exchange ${index}`));
     expect(
@@ -347,6 +382,28 @@ describe("bounded context selection", () => {
     expect(selected.estimatedInputTokens).toBeLessThan(budget.contextWindow - budget.outputReserve);
     expect(JSON.stringify(selected.messages[2]!.content)).toContain("Tool result truncated");
   });
+  it("uses recovery when protected routing fields cannot fit the model context", () => {
+    const notice = toolResultRecoveryNotice("fixture-id");
+    const result = {
+      role: "toolResult",
+      toolCallId: "call",
+      content: JSON.stringify({
+        items: Array.from({ length: 800 }, (_, index) => ({ id: `fixture-ticket-${index}` })),
+      }),
+    };
+    const selected = selectContext(
+      [
+        user("Read the tickets"),
+        {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call", name: "list_tickets", arguments: {} }],
+        },
+        result,
+      ],
+      { budget, strategy: "retrieval", toolResultRecoveryNotice: () => notice },
+    );
+    expect(selected.messages.at(-1)).toMatchObject({ content: [{ type: "text", text: notice }] });
+  });
   it("keeps read and unread markers distinct when protected results exceed the budget", () => {
     const call = (id: string) => ({
       role: "assistant",
@@ -358,9 +415,9 @@ describe("bounded context selection", () => {
       content,
     });
     for (const readSource of [
-      JSON.stringify({ body: "r".repeat(900) }),
+      JSON.stringify({ body: "read ".repeat(180) }),
       shortenToolResultText(
-        JSON.stringify({ body: "r".repeat(5000) }),
+        JSON.stringify({ body: "read ".repeat(1000) }),
         1024,
         {},
         { afterUse: true },
@@ -400,6 +457,73 @@ describe("bounded context selection", () => {
     expect(parsed.data.messages[999].messageId).toBe("m999");
     expect(parsed.data.messages[0].messageText).toContain("omitted evidence is unavailable");
   });
+  it("keeps a long email body whole by dropping encoded parts and raw headers first", () => {
+    const body = Array.from(
+      { length: 100 },
+      (_, line) => `Line ${line} of the quarterly update for the example team.`,
+    ).join("\n");
+    const encoded = (text: string) => Buffer.from(text).toString("base64url");
+    const html = `<html><body>${body.replaceAll("\n", "<br>")}</body></html>`;
+    const header = (name: string, value: string) => ({ name, value });
+    const email = {
+      data: {
+        messageId: "msg-1",
+        threadId: "thread-1",
+        labelIds: ["INBOX", "UNREAD"],
+        sender: "Ada Example <ada@example.com>",
+        to: "team@example.com",
+        subject: "Quarterly update",
+        messageTimestamp: "2026-12-01T09:00:00Z",
+        messageText: body,
+        preview: { subject: "Quarterly update", body: body.slice(0, 200) },
+        attachmentList: [
+          { attachmentId: "att-1", filename: "report.pdf", mimeType: "application/pdf" },
+        ],
+        payload: {
+          mimeType: "multipart/mixed",
+          headers: [
+            ...Array.from({ length: 4 }, (_, hop) =>
+              header(
+                "Received",
+                `from relay${hop}.example.net (relay${hop}.example.net. [192.0.2.${hop}]) by mx.example.com with ESMTPS id ${"x".repeat(40)} for <team@example.com>; Mon, 1 Dec 2026 09:00:0${hop} +0000`,
+              ),
+            ),
+            header(
+              "DKIM-Signature",
+              `v=1; a=rsa-sha256; c=relaxed/relaxed; d=example.com; s=key; h=from:to:subject:date; bh=${"A".repeat(44)}; b=${"B".repeat(344)}`,
+            ),
+            header("ARC-Seal", `i=1; a=rsa-sha256; t=1764579600; cv=none; b=${"C".repeat(344)}`),
+            header("Subject", "Quarterly update"),
+          ],
+          parts: [
+            {
+              mimeType: "multipart/alternative",
+              parts: [
+                { mimeType: "text/plain", body: { size: body.length, data: encoded(body) } },
+                { mimeType: "text/html", body: { size: html.length, data: encoded(html) } },
+              ],
+            },
+            {
+              mimeType: "application/pdf",
+              filename: "report.pdf",
+              body: { attachmentId: "att-1", size: 48_213 },
+            },
+          ],
+        },
+      },
+      logId: "log-1",
+    };
+    const source = JSON.stringify(email);
+    expect(body.length).toBeGreaterThan(4000);
+    expect(source.length).toBeGreaterThan(12_000);
+
+    const out = JSON.parse(shortenToolResultText(source, 12_000));
+
+    expect(out.data.messageText).toBe(body);
+    expect(out.data.attachmentList).toEqual(email.data.attachmentList);
+    expect(out.data.payload.parts[0].parts[0].body.data).not.toBe(encoded(body));
+    expect(out.contextTruncated).toBe(true);
+  });
   it("marks a protected result as read when an assistant reply follows it", () => {
     const selected = selectContext(
       [
@@ -421,6 +545,37 @@ describe("bounded context selection", () => {
     const read = JSON.stringify(selected.messages[2]!.content);
     expect(read).toContain("Earlier result shortened after you read it");
     expect(read).not.toContain("unavailable");
+  });
+  it("cuts an unread secret_request body to its start and moves nextOffset past what is kept", () => {
+    const text = "a".repeat(4_000) + "b".repeat(4_000);
+    const page = { status: 200, body: text, offset: 500, totalChars: 9_000, truncated: true };
+    const shorten = (result: object, args?: object) =>
+      JSON.parse(
+        shortenToolResultText(JSON.stringify(result), 2_000, {
+          name: "secret_request",
+          arguments: args,
+        }),
+      );
+    const cut = shorten({ ...page, nextOffset: 8_500 });
+    expect(text.startsWith(cut.body)).toBe(true);
+    expect(cut.nextOffset).toBe(500 + cut.body.length);
+    // Loaded by find_tool, it runs as use_tool and is cut the same way.
+    expect(
+      JSON.parse(
+        shortenToolResultText(JSON.stringify({ ...page, nextOffset: 8_500 }), 2_000, {
+          name: "use_tool",
+          arguments: { name: "secret_request", arguments: {} },
+        }),
+      ),
+    ).toEqual(cut);
+    // The last page, cut, still says where its unread end starts.
+    expect(shorten(page).nextOffset).toBe(500 + shorten(page).body.length);
+    // A whole response becomes its first page; a POST one cannot be read on.
+    const whole = { status: 200, body: { items: [text] }, truncated: false };
+    const first = shorten(whole);
+    expect(JSON.stringify(whole.body).startsWith(first.body)).toBe(true);
+    expect(first).toMatchObject({ offset: 0, nextOffset: first.body.length, truncated: true });
+    expect(shorten(whole, { method: "POST" })).not.toHaveProperty("nextOffset");
   });
   it("keeps history snapshot topic and outcome within whole Unicode characters", () => {
     const payload = {

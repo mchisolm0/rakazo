@@ -1,5 +1,5 @@
 // The seeded account creates Spaces from the create menu and the command menu, each with its own
-// Chief, and renames one from its settings.
+// Rakazo, and renames one from its settings.
 export default async function ({ page, expect, capture, signIn }) {
   await signIn();
   await expect(page.getByPlaceholder(/^Message /)).toBeVisible({ timeout: 30_000 });
@@ -15,7 +15,7 @@ export default async function ({ page, expect, capture, signIn }) {
   await dialog.getByLabel("Name").fill(fromMenu);
   await capture("dialog");
   await dialog.getByRole("button", { name: "Create space", exact: true }).click();
-  await expect(space(fromMenu).getByRole("button", { name: /^Chief/ })).toBeVisible({
+  await expect(space(fromMenu).getByRole("button", { name: /^Rakazo/ })).toBeVisible({
     timeout: 30_000,
   });
 
@@ -27,7 +27,7 @@ export default async function ({ page, expect, capture, signIn }) {
     .click();
   await dialog.getByLabel("Name").fill(fromPalette);
   await dialog.getByRole("button", { name: "Create space", exact: true }).click();
-  await expect(space(fromPalette).getByRole("button", { name: /^Chief/ })).toBeVisible({
+  await expect(space(fromPalette).getByRole("button", { name: /^Rakazo/ })).toBeVisible({
     timeout: 30_000,
   });
   await capture("created");

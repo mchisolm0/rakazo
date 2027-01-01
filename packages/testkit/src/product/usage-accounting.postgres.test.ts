@@ -286,8 +286,7 @@ describe.skipIf(!enabled)("persisted Pi usage accounting", () => {
         modelCalls: number;
         runs: number;
         costUsd: number | null;
-        apiCostUsd: number | null;
-        incomplete: string[];
+        partial?: string[];
         models: {
           model: string;
           modelCalls: number;
@@ -305,7 +304,7 @@ describe.skipIf(!enabled)("persisted Pi usage accounting", () => {
         totalTokens: 1170,
       });
       expect(summary.models[0]?.costUsd).toBeCloseTo(0.00108);
-      // A call without a price leaves the overall cost a floor, and its model's cost unknown.
+      // A call without a price leaves its model's cost unknown and the overall cost a lower bound.
       await db.usageRecord.create({
         data: {
           spaceId: delivered.spaceId,
@@ -322,10 +321,9 @@ describe.skipIf(!enabled)("persisted Pi usage accounting", () => {
         totalTokens: 1172,
         modelCalls: 10,
         runs: 5,
-        incomplete: ["costUsd", "apiCostUsd"],
+        partial: ["costUsd"],
       });
       expect(mixed.costUsd).toBeCloseTo(0.00108);
-      expect(mixed.apiCostUsd).toBeCloseTo(0.00108);
       expect(
         mixed.models.map(({ model, modelCalls, totalTokens }) => [model, modelCalls, totalTokens]),
       ).toEqual([

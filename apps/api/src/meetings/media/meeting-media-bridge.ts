@@ -5,14 +5,14 @@ import {
   meetingMediaSignature,
 } from "@rakazo/adapters/meeting-media";
 import type { Actor } from "@rakazo/contracts";
-import { pollUntil, requestDeadline } from "@rakazo/core";
+import { isAbortError, isTimeoutError, pollUntil, requestDeadline } from "@rakazo/core";
 import { timingSafeStringEqual } from "@rakazo/core/node/secrets-guard";
 import { getLogger } from "@rakazo/logging";
 import type { Hono } from "hono";
 import * as z from "zod";
 import { parseJson, readBoundedBody, readBoundedBytes } from "../../http/http-body.js";
 import { MAX_MEETING_AUDIO_BYTES, meetingAudioWav } from "./meeting-audio.js";
-import { meetingBrand } from "./meeting-brand.js";
+import { meetingBrand, meetingFont } from "./meeting-brand.js";
 import {
   meetingAudioWorklet,
   meetingBridgeScript,
@@ -87,7 +87,7 @@ export function createMeetingMediaBridge(deps: {
         c.html(meetingPage, 200, {
           ...NO_STORE,
           "content-security-policy":
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'",
           "permissions-policy": "microphone=(self), camera=()",
           "referrer-policy": "no-referrer",
         }),
@@ -100,6 +100,13 @@ export function createMeetingMediaBridge(deps: {
         () =>
           new Response(new Uint8Array(meetingBrand), {
             headers: { "content-type": "image/webp" },
+          }),
+      );
+      app.get(
+        `${MEETING_MEDIA_PATH}/font.woff`,
+        () =>
+          new Response(new Uint8Array(meetingFont), {
+            headers: { "content-type": "font/woff" },
           }),
       );
       app.get(`${MEETING_MEDIA_PATH}/bridge.js`, (c) =>
@@ -210,9 +217,7 @@ export function createMeetingMediaBridge(deps: {
         } catch (error) {
           if (
             signal.aborted &&
-            (error === signal.reason ||
-              (error instanceof Error &&
-                (error.name === "AbortError" || error.name === "TimeoutError")))
+            (error === signal.reason || isAbortError(error) || isTimeoutError(error))
           ) {
             return c.body(null, 204, NO_STORE);
           }

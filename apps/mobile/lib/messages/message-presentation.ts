@@ -1,7 +1,11 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import { AGENT_IMPORT_ASK_ACTION_ID } from "@rakazo/contracts";
 import { isRetiredImportSetup, isToolActivityBlock } from "@rakazo/core";
-import { MAX_QUOTABLE_SOURCE_LENGTH, visibleTextFromMarkdown } from "@rakazo/core/message-quote";
+import {
+  MAX_QUOTABLE_SOURCE_LENGTH,
+  visibleTextFromMarkdown,
+  visibleUserText,
+} from "@rakazo/core/message-quote";
 
 export function isCenteredAgentEvent(blocks: readonly MessageBlock[]): boolean {
   return blocks.some(
@@ -21,9 +25,12 @@ export function messageHasInlineControls(blocks: readonly MessageBlock[]): boole
       block.kind === "ask" ||
       block.kind === "app_connect" ||
       block.kind === "mcp_approval" ||
+      block.kind === "trial_upgrade" ||
       block.kind === "tool_question" ||
       block.kind === "import_setup" ||
-      block.kind === "buttons",
+      block.kind === "buttons" ||
+      block.kind === "phone_call" ||
+      block.kind === "products",
   );
 }
 
@@ -38,8 +45,9 @@ function isCardBlock(block: MessageBlock): boolean {
     block.kind === "app_connect" ||
     block.kind === "choice" ||
     block.kind === "computer" ||
-    block.kind === "import_setup" ||
-    block.kind === "buttons"
+    block.kind === "buttons" ||
+    block.kind === "trial_upgrade" ||
+    block.kind === "import_setup"
   );
 }
 
@@ -70,7 +78,14 @@ export function splitMessageBlocks(
 
 export function hasMessageSenderContent(blocks: readonly MessageBlock[]): boolean {
   if (blocks.some((block) => block.kind === "ask") || isCenteredAgentEvent(blocks)) return false;
-  if (blocks.every((block) => block.kind === "app_connect" || block.kind === "mcp_approval")) {
+  if (
+    blocks.every(
+      (block) =>
+        block.kind === "app_connect" ||
+        block.kind === "mcp_approval" ||
+        block.kind === "trial_upgrade",
+    )
+  ) {
     return false;
   }
   return messagePresentationSegments(blocks).length > 0;
@@ -162,7 +177,8 @@ export function quotableMessageSegments(
       segments.length = 0;
       break;
     }
-    const text = role === "user" ? block.text : visibleTextFromMarkdown(block.text);
+    const text =
+      role === "user" ? visibleUserText(block.text) : visibleTextFromMarkdown(block.text);
     if (text.trim()) segments.push(text);
   }
   let byRole = quotableSegmentsCache.get(blocks);

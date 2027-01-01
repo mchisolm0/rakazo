@@ -19,7 +19,7 @@ A person creates a new bot by name, lands in its empty chat, and finds it in the
 Preconditions:
 
 - A ready run; `doctor` passes.
-- The seeded account has been signed in at least once, so Chief exists.
+- The seeded account has been signed in at least once, so Rakazo exists.
 
 Run `pnpm verify:stack drive .agents/skills/verify-rakazo/drives/new-bot.ts`.
 
@@ -30,6 +30,6 @@ Run `pnpm verify:stack drive .agents/skills/verify-rakazo/drives/new-bot.ts`.
 
 ## Gotchas
 
-- The empty-Space `New bot` button only shows in a Space with no bots, which the seeded account never has. It is not driven; reach it with a new Space whose Chief was deleted.
+- The empty-Space `New bot` button only shows in a Space with no bots, which the seeded account never has. It is not driven; reach it with a new Space whose Rakazo was deleted.
 - Sidebar bot buttons are named with the bot name plus the time and latest message, so match with `^<name>`, not an exact name.
 - A server-rejected create shows `data-testid=create-bot-error` inside the dialog, which stays open.

@@ -41,10 +41,7 @@ const summary = {
   outputTokens: 86_000,
   totalTokens: 996_000,
   costUsd: 4.2,
-  apiCostUsd: 4.2,
-  apiCostEstimated: false,
   modelCalls: 180,
-  incomplete: [],
   models: [
     {
       provider: "subscription",
@@ -53,10 +50,7 @@ const summary = {
       outputTokens: 86_000,
       totalTokens: 996_000,
       costUsd: 4.2,
-      apiCostUsd: 4.2,
-      apiCostEstimated: false,
       modelCalls: 180,
-      incomplete: [],
     },
   ],
 };
@@ -74,7 +68,6 @@ const breakdown = {
       totalTokens: 996_000,
       costUsd: 4.2,
       modelCalls: 180,
-      incomplete: [],
     },
   ],
   modelOptions: [
@@ -88,10 +81,7 @@ const breakdown = {
     outputTokens: 86_000,
     totalTokens: 996_000,
     costUsd: 4.44,
-    apiCostUsd: 4.44,
-    apiCostEstimated: false,
     modelCalls: 186,
-    incomplete: [],
   },
   models: [
     ...summary.models.map((model) => ({
@@ -100,7 +90,6 @@ const breakdown = {
       outputTokens: model.outputTokens - 2,
       totalTokens: model.totalTokens - 12,
       costUsd: model.costUsd - 0.001,
-      apiCostUsd: model.apiCostUsd - 0.001,
       modelCalls: model.modelCalls - 1,
       cachedTokens: 0,
     })),
@@ -112,10 +101,7 @@ const breakdown = {
       outputTokens: null,
       totalTokens: null,
       costUsd: 0.24,
-      apiCostUsd: 0.24,
-      apiCostEstimated: false,
       modelCalls: 6,
-      incomplete: [],
       cachedTokens: null,
     },
     {
@@ -125,10 +111,7 @@ const breakdown = {
       outputTokens: 2,
       totalTokens: 12,
       costUsd: 0.001,
-      apiCostUsd: 0.001,
-      apiCostEstimated: false,
       modelCalls: 1,
-      incomplete: [],
       cachedTokens: 0,
     },
   ],
@@ -143,7 +126,6 @@ const breakdown = {
       totalTokens: 760_000,
       costUsd: 3.2,
       modelCalls: 140,
-      incomplete: [],
     },
     {
       id: null,
@@ -155,7 +137,6 @@ const breakdown = {
       totalTokens: 236_000,
       costUsd: 1.24,
       modelCalls: 46,
-      incomplete: [],
     },
   ],
   overTimeUnit: "day",
@@ -166,10 +147,7 @@ const breakdown = {
       outputTokens: 26_000,
       totalTokens: 336_000,
       costUsd: 1.4,
-      apiCostUsd: 1.4,
-      apiCostEstimated: false,
       modelCalls: 60,
-      incomplete: [],
     },
     {
       date: "2026-11-11",
@@ -177,10 +155,7 @@ const breakdown = {
       outputTokens: 30_000,
       totalTokens: 330_000,
       costUsd: 1.4,
-      apiCostUsd: 1.4,
-      apiCostEstimated: false,
       modelCalls: 60,
-      incomplete: [],
     },
     {
       date: "2026-11-12",
@@ -188,10 +163,7 @@ const breakdown = {
       outputTokens: 30_000,
       totalTokens: 330_000,
       costUsd: 1.4,
-      apiCostUsd: 1.4,
-      apiCostEstimated: false,
       modelCalls: 60,
-      incomplete: [],
     },
   ],
 };
@@ -205,10 +177,7 @@ const monthlyUsage = Array.from({ length: 30 }, (_, index) => {
     outputTokens: totalTokens * 0.1,
     totalTokens,
     costUsd: totalTokens / 237_000,
-    apiCostUsd: totalTokens / 237_000,
-    apiCostEstimated: false,
     modelCalls: 6,
-    incomplete: [],
   };
 });
 
@@ -275,7 +244,22 @@ test("account menu shows the usage hint and Usage shows allowances and credits o
       },
     }),
   );
-  await page.route("**/rpc/usage/limits", (route) => route.fulfill({ json: { json: plans } }));
+  let refreshed = false;
+  await page.route("**/rpc/usage/limits", (route) => {
+    const body = route.request().postDataJSON() as {
+      json?: { refresh?: boolean; credentialId?: string };
+    } | null;
+    if (body?.json?.refresh && body.json.credentialId === "claude") refreshed = true;
+    return route.fulfill({
+      json: {
+        json: refreshed
+          ? plans.map((plan) =>
+              plan.credentialId === "claude" ? { ...plan, status: "stale" } : plan,
+            )
+          : plans,
+      },
+    });
+  });
   await page.route("**/rpc/usage/summary", (route) => route.fulfill({ json: { json: summary } }));
   await page.route("**/rpc/usage/breakdown", (route) => {
     const { json: input } = route.request().postDataJSON() as { json: UsageBreakdownInput };
@@ -289,13 +273,14 @@ test("account menu shows the usage hint and Usage shows allowances and credits o
           overTime: input.range === "30d" ? monthlyUsage : breakdown.overTime,
           ...(filtered
             ? {
-                totals: { ...point, runs: 14, incomplete: ["totalTokens"] },
+                totals: { ...point, runs: 14, partial: ["inputTokens", "totalTokens"] },
                 models: [
                   {
                     provider: "subscription",
                     model: "claude-sonnet-4-5",
                     ...point,
                     cachedTokens: 0,
+                    partial: ["inputTokens", "totalTokens"],
                   },
                 ],
                 routines: [],
@@ -313,7 +298,7 @@ test("account menu shows the usage hint and Usage shows allowances and credits o
   await page.getByTestId("user-menu-trigger").click();
   const usage = page.getByRole("button", { name: /^Usage/ });
   // ChatGPT is nearly out for this session, but Claude still has room.
-  await expect(usage).toContainText("64% used");
+  await expect(usage).toContainText("36% left");
   await captureScreenshot(page, testInfo, "usage-limits-account-menu");
 
   await usage.click();
@@ -322,11 +307,14 @@ test("account menu shows the usage hint and Usage shows allowances and credits o
   const cards = settings.getByTestId("plan-limits");
   await expect(cards).toHaveCount(2);
   await expect(cards.first()).toContainText("Claude");
+  await expect(cards.first()).toContainText("36% left");
   await expect(cards.first().getByRole("progressbar", { name: "Weekly" })).toHaveAttribute(
     "aria-valuenow",
-    "64",
+    "36",
   );
   await expect(cards.nth(1)).toContainText("work@example.com");
+  await cards.first().getByRole("button", { name: "Refresh Claude allowance" }).click();
+  await expect(cards.first().getByTestId("plan-limits-stale")).toBeVisible();
   await expect(settings.getByTestId("credit-balance")).toHaveCount(0);
   await expect(settings.getByRole("cell", { name: /Claude Sonnet 4.5/ })).toBeVisible();
   await expect(settings.getByRole("cell", { name: /Claude Sonnet 4.5/ })).toContainText(
@@ -413,19 +401,8 @@ test("account menu shows the usage hint and Usage shows allowances and credits o
   );
   await page.reload();
   await openUserSettings(page, "usage");
-  await expect(page.getByTestId("credit-balance")).toContainText("$12.50 left");
+  await expect(page.getByTestId("credit-balance")).toContainText("1,250 credits left");
   await captureScreenshot(page, testInfo, "usage-limits-settings-credits");
-
-  // A paid plan's media balance sits beside credits, apart from computer hours.
-  await page.route("**/rpc/billing/status", (route) =>
-    route.fulfill({
-      json: { json: { ...creditStatus, media: { leftCents: 62, limitCents: 100 } } },
-    }),
-  );
-  await page.reload();
-  await openUserSettings(page, "usage");
-  await expect(page.getByTestId("media-balance")).toContainText("$0.62 of $1.00 left");
-  await captureScreenshot(page, testInfo, "usage-media-balance");
 });
 
 test("Usage adds up every Space, and breaks it down by Space once there are two", async ({
